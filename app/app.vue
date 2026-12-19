@@ -28,6 +28,7 @@ useHead({title:site.value.course ? site.value.course.title+' · 知页' : '知�
     <ReviewQueue v-else-if="site.page==='admin'" />
     <CheckoutPanel v-else-if="site.page==='checkout'" />
     <TermsPanel v-else-if="site.page==='terms'" />
+    <RefundPanel v-if="site.page==='admin'" />
     <BillingPanel v-if="site.page==='admin'" />
     <OrderHistory v-if="site.orders" />
   </main>

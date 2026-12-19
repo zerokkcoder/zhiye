@@ -5,6 +5,7 @@ import {randomBytes,createHash} from 'node:crypto'
 import {registerAuth} from './auth.js'
 import {registerPages} from './pages.js'
 import {registerCheckout} from './checkout.js'
+import {registerRefunds} from './refunds.js'
 import {handler} from '../.output/server/index.mjs'
 import {database} from './db.js'
 import {startRecovery} from './recovery.js'
@@ -86,6 +87,7 @@ export function site(db,env,pay=alipay(env)){
   }
   registerAuth(app,{db,env,demo,cookie,hash,token,limit,now})
   registerPages(app,db,login,staff)
+  registerRefunds(app,{db,pay,demo,login,staff,limit})
   registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,login})
 
   app.get('/content/:id/:num',handler)

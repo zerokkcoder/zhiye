@@ -24,7 +24,9 @@ export function registerPages(app,db,login,staff){
     const history=await all(orders+' WHERE o.email=? ORDER BY o.created DESC',email)
     const courses=(await all("SELECT "+fields+" FROM courses WHERE status IN ('live','offline') ORDER BY status,id DESC"))
       .filter(access).filter((c,i,a)=>a.findIndex(x=>x.slug===c.slug)===i).map(present)
-    return req.view('mine',{orders:history,courses})
+    const requests=await all(`SELECT r.order_id,r.amount,r.state,r.note,r.reason,r.created
+      FROM refunds r JOIN orders o ON o.id=r.order_id WHERE o.email=? ORDER BY r.created DESC`,email)
+    return req.view('mine',{orders:history,courses,requests})
   })
   app.get('/admin/payments/:day',staff,async(req,res)=>{
     const day=req.params.day
@@ -44,6 +46,12 @@ export function registerPages(app,db,login,staff){
   })
   app.get('/admin',staff,async req=>req.view('admin',{
     today:new Date(Date.now()+28800000).toISOString().slice(0,10),
+    requests:await all(`SELECT r.id,r.order_id,r.state,r.amount,r.reason,r.note,r.created,r.attempts,
+      r.lease_until>UNIX_TIMESTAMP() AS busy,o.email,o.amount AS total,o.state AS orderState,c.title,
+      o.amount-COALESCE((SELECT SUM(f.amount) FROM refunds f WHERE f.order_id=o.id AND f.state='success'),0) AS remaining
+      FROM refunds r JOIN orders o ON o.id=r.order_id LEFT JOIN courses c ON c.id=o.course
+      WHERE r.active_order IS NOT NULL OR r.updated>=UNIX_TIMESTAMP()-30*86400
+      ORDER BY r.active_order IS NULL,r.updated DESC`),
     courses:await all('SELECT id,title,price,status,reason,reviewer FROM courses ORDER BY id DESC'),
     orders:await all(`SELECT history.*,p.attempts,p.last_at,p.next_at,p.result,
       p.result='running' AND p.last_at<UNIX_TIMESTAMP()-60 AS interrupted

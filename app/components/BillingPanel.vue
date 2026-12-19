@@ -3,10 +3,12 @@ const day=ref(useSite().value.today)
 const file=ref(null),busy=ref(false),error=ref('')
 const report=shallowRef(null),rows=shallowRef(null)
 const issues=computed(()=>rows.value?.filter(r=>r.issue)||[])
-const sources={notify:'异步回调',manual:'手动查单',poll:'页面轮询',retry:'重试查单',recovery:'后台补单'}
+const sources={notify:'异步回调',manual:'手动查单',poll:'页面轮询',retry:'重试查单',recovery:'后台补单',refund:'售后退款'}
 const outcomes={unverified:'验证失败',exception:'处理异常',unknown_order:'订单不存在',invalid:'字段无效',
   trade_mismatch:'交易号不符',amount_mismatch:'金额不符',credited:'首次入账',updated:'状态更新',
-  unchanged:'状态未变',closed:'已关单',close_failed:'关单失败',not_found:'暂无交易',error:'查单失败',waiting:'待付款'}
+  requested:'申请退款',approve:'核准退款',rejected:'退回申请',query:'查询退款',retry:'重试退款',
+  pending:'退款待确认',success:'退款成功',failed:'未查到退款',
+  unchanged:'状态未变',closed:'已关单',close_failed:'关单失败',not_found:'暂无交易',error:'查询或校验失败',waiting:'待付款'}
 const yuan=n=>n==null?'':(n/100).toFixed(2)
 function clear(){
   rows.value=null

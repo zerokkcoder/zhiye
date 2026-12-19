@@ -47,3 +47,14 @@ CREATE TABLE IF NOT EXISTS payment_events(
  prior_state VARCHAR(16), final_state VARCHAR(16), payment_time BIGINT,
  INDEX(occurred,id), INDEX(order_id,payment_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS refunds(
+ id CHAR(32) PRIMARY KEY, order_id CHAR(32) NOT NULL,
+ state VARCHAR(16) NOT NULL DEFAULT 'requested',
+ reason VARCHAR(240) NOT NULL, note VARCHAR(240) NOT NULL DEFAULT '',
+ amount INT, reviewer VARCHAR(200), created BIGINT NOT NULL, updated BIGINT NOT NULL,
+ attempts INT NOT NULL DEFAULT 0, lease_until BIGINT NOT NULL DEFAULT 0,
+ active_order CHAR(32) GENERATED ALWAYS AS
+   (IF(state IN ('requested','processing','pending','failed'),order_id,NULL)) STORED,
+ UNIQUE KEY(active_order), INDEX(order_id,state), INDEX(state,created),
+ FOREIGN KEY(order_id) REFERENCES orders(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

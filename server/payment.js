@@ -30,7 +30,31 @@ export function sandboxPay(client=sandboxClient,notifyUrl){
       return body.app_id===sdk.config.appId && sdk.checkNotifySignV2(body)
     },
     query:id=>queryTrade(client(),id),
-    close:(id,tradeNo)=>closeTrade(client(),id,tradeNo)
+    close:(id,tradeNo)=>closeTrade(client(),id,tradeNo),
+    ...refundGateway(client)
+  }
+}
+
+function refundGateway(client){
+  const exec=(method,bizContent)=>client().exec(method,{bizContent},{validateSign:true})
+  return {
+    async refund(order,request){
+      const result=await exec('alipay.trade.refund',{
+        out_trade_no:order.id,out_request_no:request.id,refund_amount:(request.amount/100).toFixed(2)
+      })
+      return result.code==='10000'&&result.outTradeNo===order.id&&result.tradeNo===order.provider_id
+    },
+    async queryRefund(order,request){
+      const r=await exec('alipay.trade.fastpay.refund.query',{
+        out_trade_no:order.id,out_request_no:request.id
+      })
+      if(r.code!=='10000')return ['ACQ.REFUND_NOT_EXIST','ACQ.TRADE_NOT_EXIST'].includes(r.subCode)?'missing':'error'
+      if(r.outTradeNo!==order.id||r.tradeNo!==order.provider_id||r.outRequestNo!==request.id)return 'error'
+      if(r.totalAmount!=null&&(!/^\d+(\.\d{1,2})?$/.test(r.totalAmount)||Math.round(Number(r.totalAmount)*100)!==order.amount))return 'error'
+      if(r.refundStatus!=='REFUND_SUCCESS')return 'pending'
+      if(!/^\d+(\.\d{1,2})?$/.test(r.refundAmount)||Math.round(Number(r.refundAmount)*100)!==request.amount)return 'error'
+      return 'success'
+    }
   }
 }
 
@@ -72,6 +96,7 @@ export function alipay(env) {
   return {
     query:id=>queryTrade(sdk,id),
     close:(id,tradeNo)=>closeTrade(sdk,id,tradeNo),
+    ...refundGateway(()=>sdk),
     async create(id, amount, subject){
       return precreate(sdk,id,amount,subject,env.ORIGIN+'/alipay/notify')
     },
@@ -83,7 +108,7 @@ export function alipay(env) {
 }
 
 const statuses=['TRADE_SUCCESS','TRADE_FINISHED','TRADE_CLOSED','WAIT_BUYER_PAY']
-async function audit(db,source,outcome,row={},gateway=null,after=row.state,paymentTime=null){
+export async function audit(db,source,outcome,row={},gateway=null,after=row.state,paymentTime=null){
   await db.run(`INSERT INTO payment_events(occurred,order_id,source,gateway,outcome,prior_state,final_state,payment_time)
     VALUES(UNIX_TIMESTAMP(),?,?,?,?,?,?,?)`,row.id??null,source,statuses.includes(gateway)?gateway:null,
     outcome,row.state??null,after??null,paymentTime)
@@ -167,6 +192,7 @@ async function settle(db,body,source,receipt=false){
     // Never grant access again on a delayed success after a terminal notification.
     if(fullRefund||(body.trade_status==='TRADE_CLOSED'&&(row.paid||body.gmt_payment))){
       await tx.run("UPDATE orders SET state='refunded',provider_id=? WHERE id=?",body.trade_no,row.id)
+      await tx.run("UPDATE refunds SET state='superseded',updated=UNIX_TIMESTAMP() WHERE active_order=? AND state='requested'",row.id)
     }else if(body.trade_status==='TRADE_CLOSED'&&open){
       await tx.run("UPDATE orders SET state='closed',provider_id=? WHERE id=?",body.trade_no,row.id)
     }else if(credit){

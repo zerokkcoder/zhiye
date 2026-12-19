@@ -11,6 +11,94 @@ import {AlipaySdk} from 'alipay-sdk'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../app/billing.js'
 
+test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响原订单',async t=>{
+ const db=await database('test')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const origin='http://127.0.0.1:'+server.address().port,email='student@example.com'
+ const course=await submit(db,'examples/layout')
+ const other=await submit(db,'examples/photo')
+ await db.run("UPDATE courses SET status='live'")
+ for(const [id,item] of [['a',course],['b',other],['month',null],['renew',null]]){
+   await db.run(`INSERT INTO orders(id,email,course,amount,state,provider_id,paid,created)
+     VALUES(?,?,?,4900,'paid',?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())`,id,email,item,'tx-'+id)
+ }
+ const until=await expiry(db,email)
+ const renewalPaid=(await db.get("SELECT paid FROM orders WHERE id='renew'")).paid
+ const calls=[],amounts=new Map()
+ let mode='timeout'
+ const pay=sandboxPay(()=>({async exec(method,{bizContent:b},opts){
+   assert.equal(opts.validateSign,true)
+   const reply={code:'10000',tradeNo:'tx-'+b.out_trade_no,outTradeNo:b.out_trade_no}
+   if(method==='alipay.trade.refund'){
+     calls.push(b.out_request_no)
+     if(mode==='timeout')throw Error('timeout')
+     amounts.set(b.out_request_no,b.refund_amount)
+     return reply
+   }
+   assert.equal(method,'alipay.trade.fastpay.refund.query')
+   if(!amounts.has(b.out_request_no))return {code:'40004',subCode:'ACQ.REFUND_NOT_EXIST'}
+   return {...reply,outRequestNo:mode==='mismatch'?'other':b.out_request_no,refundStatus:'REFUND_SUCCESS',
+     refundAmount:mode==='wrong'?'0.01':amounts.get(b.out_request_no)}
+ }}))
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
+ const post=(cookie,path,data)=>fetch(origin+path,{method:'POST',headers:{origin,cookie},redirect:'manual',body:new URLSearchParams(data)})
+ const login=async email=>(await post('','/login',{email})).headers.get('set-cookie').split(';')[0]
+ const student=await login(email),admin=await login('admin@example.com')
+ const apply=(id,version=0,cookie=student)=>post(cookie,'/refund/'+id,{reason:'测试',version})
+ const active=id=>db.get('SELECT * FROM refunds WHERE active_order=?',id)
+ const review=(r,action,amount='49.00',cookie=admin)=>post(cookie,'/admin/refund/'+r.id,
+   {action,version:r.attempts,confirm:'yes',amount,note:'审核意见'})
+ const state=async id=>(await db.get('SELECT state FROM orders WHERE id=?',id)).state
+ assert.equal((await apply('a',0,admin)).status,409)
+ assert.equal((await apply('a')).status,303)
+ assert.equal((await apply('a')).status,409)
+ let r=await active('a')
+ assert.equal((await review(r,'approve','49',student)).status,403)
+ assert.equal((await review(r,'reject')).status,303)
+ assert.equal((await apply('a')).status,409)
+ await apply('a',1)
+ r=await active('a')
+ for(const amount of ['0','-1','49.01','0.001','1e1'])assert.equal((await review(r,'approve',amount)).status,409)
+ const responses=await Promise.all([review(r,'approve','10'),review(r,'approve','10')])
+ assert.deepEqual(responses.map(x=>x.status).sort(),[303,409])
+ assert.deepEqual(calls,[r.id])
+ assert.equal((await active('a')).state,'pending')
+ await review(await active('a'),'query')
+ assert.equal((await active('a')).state,'failed')
+ mode='wrong'
+ await review(await active('a'),'retry')
+ assert.deepEqual(calls,[r.id,r.id])
+ assert.equal(amounts.get(r.id),'10.00')
+ assert.equal((await active('a')).state,'pending')
+ mode='mismatch'
+ await review(await active('a'),'query')
+ assert.equal((await active('a')).state,'pending')
+ mode='ok'
+ await review(await active('a'),'retry')
+ assert.equal(calls.length,2)
+ assert.equal(await active('a'),undefined)
+ assert.equal(await state('a'),'paid')
+ await apply('a',2)
+ r=await active('a')
+ assert.equal((await review(r,'approve','39.01')).status,409)
+ await review(r,'approve','39.00')
+ assert.equal(await state('a'),'refunded')
+ assert.equal(await state('b'),'paid')
+ assert.equal(await expiry(db,email),until)
+ await apply('month')
+ await review(await active('month'),'approve')
+ assert.equal(await state('renew'),'paid')
+ assert.equal(await expiry(db,email),renewalPaid+30*86400)
+ await apply('renew')
+ await review(await active('renew'),'approve')
+ const access=async id=>(await fetch(origin+'/content/'+id+'/2',{headers:{cookie:student}})).status
+ assert.equal(await access(course),403)
+ assert.equal(await access(other),200)
+ assert.equal((await db.get("SELECT COUNT(*) n FROM payment_events WHERE source='refund' AND outcome='success'")).n,4)
+})
+
 test('PAY-05 支付宝单日明细解析、双向漏单、重复、退款复核与安全导出',()=>{
  const day='2026-12-19'
  const text=['#支付宝交易明细','支付宝交易号,商户订单号,业务类型,商品名称,订单金额（元）,完成时间,',
