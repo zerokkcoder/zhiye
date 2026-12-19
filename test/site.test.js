@@ -10,6 +10,88 @@ import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {AlipaySdk} from 'alipay-sdk'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../app/billing.js'
+import {SMTPServer} from 'smtp-server'
+
+test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期和退出',async t=>{
+ const db=await database('test'),inbox=[]
+ const smtp=new SMTPServer({
+   disabledCommands:['AUTH','STARTTLS'],disableReverseLookup:true,
+   onData(stream,session,done){
+     let raw=''
+     stream.on('data',chunk=>{raw+=chunk})
+     stream.on('end',()=>{
+       const recipient=session.envelope.rcptTo[0].address
+       if(recipient==='refuse@example.test')return done(new Error('refused'))
+       const [headers,body]=raw.split('\r\n\r\n')
+       const text=/encoding: base64/i.test(headers)?Buffer.from(body,'base64').toString():body.replace(/=\r\n/g,'')
+       inbox.push({recipient,code:text.match(/\b\d{6}\b/)?.[0]})
+       done()
+     })
+   }
+ })
+ const listener=smtp.listen(0,'127.0.0.1')
+ await once(listener,'listening')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();smtp.close();await db.close()})
+ const base='http://127.0.0.1:'+server.address().port,origin=base.replace('http:','https:')
+ const owner='owner@example.test',email='reader@example.test'
+ const env={NODE_ENV:'production',ORIGIN:origin,ADMIN_EMAIL:owner,MAIL_FROM:'sender@example.test',
+   SMTP_URL:'smtp://127.0.0.1:'+listener.address().port}
+ assert.throws(()=>site(db,{...env,DEMO:'1',ORIGIN:base}))
+ server.on('request',site(db,env))
+ const request=(path,data,cookie='')=>fetch(base+path,{headers:{origin,cookie},redirect:'manual',
+   method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined})
+ const send=async address=>{
+   const response=await request('/login?admin=1',{email:address})
+   assert.equal(response.status,200)
+   assert.equal(response.headers.get('set-cookie'),null)
+   assert.match(await response.text(),/重新发送验证码/)
+   const mail=inbox.at(-1)
+   assert.equal(mail.recipient,address.toLowerCase())
+   assert.ok(mail.code)
+   return mail.code
+ }
+ const verify=(email,code)=>request('/verify?admin=1',{email,code})
+ assert.doesNotMatch(await (await request('/login')).text(),/学员体验|管理员体验/)
+ for(const name of ['student@example.com','ADMIN@example.com']){
+   assert.equal((await request('/login',{email:name})).status,400)
+ }
+ assert.equal(inbox.length,0)
+ assert.equal((await request('/login',{email:'refuse@example.test'})).status,503)
+ assert.equal((await db.get('SELECT COUNT(*) n FROM codes')).n,0)
+ const old=await send(owner.toUpperCase()),code=await send(owner)
+ assert.ok(old!==code)
+ assert.equal((await verify(owner,old)).status,403)
+ const responses=await Promise.all(Array.from({length:3},()=>verify(owner,code)))
+ assert.deepEqual(responses.map(r=>r.status).sort(),[302,403,403])
+ assert.equal((await db.get('SELECT COUNT(*) n FROM sessions')).n,1)
+ const signed=responses.find(r=>r.status===302)
+ assert.equal(signed.headers.get('location'),'/admin')
+ const header=signed.headers.get('set-cookie')
+ for(const flag of ['__Host-sid=','Path=/','Secure','HttpOnly','SameSite=Lax','Max-Age=86400'])assert.ok(header.includes(flag))
+ const cookie=header.split(';')[0]
+ assert.equal((await request('/admin',null,cookie)).status,200)
+ assert.equal((await request('/admin',null,cookie.replace('__Host-sid','sid'))).status,302)
+ assert.equal((await request('/logout',{},cookie)).status,302)
+ assert.equal((await request('/admin',null,cookie)).status,302)
+ const expired=await send(owner)
+ await db.run('UPDATE codes SET expires=UNIX_TIMESTAMP() WHERE email=?',owner)
+ assert.equal((await verify(owner,expired)).status,403)
+ assert.equal((await request('/login',{email:owner})).status,429)
+ const locked=await send(email)
+ for(let i=0;i<5;i++)assert.equal((await verify(email,'000000')).status,403)
+ assert.equal((await verify(email,locked)).status,403)
+ const fresh=await send(email)
+ const user=await verify(email.toUpperCase(),fresh)
+ assert.equal(user.headers.get('location'),'/')
+ const sid=user.headers.get('set-cookie').split(';')[0]
+ assert.equal((await request('/mine',null,sid)).status,200)
+ assert.equal((await request('/admin',null,sid)).status,302)
+ await db.run('UPDATE sessions SET expires=UNIX_TIMESTAMP()')
+ assert.equal((await request('/mine',null,sid)).status,302)
+ assert.equal((await verify(email,fresh)).status,429)
+})
 
 test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与课件权限一致',async t=>{
  const db=await database('test')

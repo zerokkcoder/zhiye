@@ -29,6 +29,7 @@
     "vue-router": "^5.7.6"
   },
   "devDependencies": {
-    "playwright-core": "^1.66.1"
+    "playwright-core": "^1.66.1",
+    "smtp-server": "^3.22.1"
   }
 }

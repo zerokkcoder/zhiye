@@ -12,11 +12,16 @@ const site = useSite()
       </form>
     </template>
     <template v-else-if="site.address">
-      <p>已发送至 {{ site.address }}</p>
+      <p>已发送至 {{ site.address }}。验证码 10 分钟内有效，重新发送后请使用最新验证码。</p>
       <form :action="site.adminLogin?'/verify?admin=1':'/verify'" method="post">
         <input type="hidden" name="email" :value="site.address">
-        <input required name="code" inputmode="numeric" placeholder="六位验证码" autocomplete="one-time-code">
+        <input required name="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="六位验证码" autocomplete="one-time-code">
         <button>确认登录</button>
+      </form>
+      <form :action="site.adminLogin?'/login?admin=1':'/login'" method="post">
+        <input type="hidden" name="email" :value="site.address">
+        <button class="plain">重新发送验证码</button>
+        <a :href="site.adminLogin?'/login?admin=1':'/login'">更换邮箱</a>
       </form>
     </template>
     <form v-else :action="site.adminLogin?'/login?admin=1':'/login'" method="post">
