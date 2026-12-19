@@ -24,3 +24,13 @@ CREATE TABLE IF NOT EXISTS orders(
  created BIGINT NOT NULL, paid BIGINT, provider_id VARCHAR(80) UNIQUE,
  INDEX(email,state), FOREIGN KEY(course) REFERENCES courses(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS checkouts(
+ email VARCHAR(200) CHARACTER SET ascii NOT NULL,
+ product VARCHAR(70) CHARACTER SET ascii NOT NULL,
+ order_id CHAR(32) UNIQUE,
+ qr TEXT,
+ valid_until BIGINT NOT NULL DEFAULT 0,
+ lease_until BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY(email,product),
+ FOREIGN KEY(order_id) REFERENCES orders(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

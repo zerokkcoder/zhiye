@@ -64,6 +64,13 @@ try{
  await p.goto(ORIGIN+'/login')
  await p.getByText('学员体验').click()
  await p.getByText(/开通月卡/).click()
+ await p.waitForURL('**/checkout/*')
+ const checkoutUrl=p.url()
+ await p.reload()
+ assert.equal(p.url(),checkoutUrl)
+ await p.getByText('查看订单').click()
+ await p.getByText('继续支付').click()
+ assert.equal(p.url(),checkoutUrl)
  await p.getByText('模拟支付成功').click()
  await p.getByText(/月卡有效至/).waitFor()
  // Render a real production-mode Nuxt checkout with an isolated DB and fake gateway.
@@ -71,13 +78,15 @@ try{
    createHash('sha256').update('fixture').digest('hex'),'fixture@example.com')
  const response=await fetch(base+'/buy/month',{method:'POST',headers:{origin,cookie:'__Host-sid=fixture'},
    body:new URLSearchParams(),redirect:'manual'})
- assert.equal(response.status,200)
- const html=await response.text()
+ assert.equal(response.status,303)
+ const rendered=await fetch(base+response.headers.get('location'),{headers:{cookie:'__Host-sid=fixture'}})
+ assert.equal(rendered.status,200)
+ const html=await rendered.text()
  const order=(await db.get('SELECT id FROM orders WHERE email=?','fixture@example.com')).id
  const checkout=await browser.newPage()
  track(checkout)
  await checkout.route(ORIGIN+'/buy/month',route=>route.fulfill({
-   contentType:'text/html',body:html,headers:{'content-security-policy':response.headers.get('content-security-policy')}
+   contentType:'text/html',body:html,headers:{'content-security-policy':rendered.headers.get('content-security-policy')}
  }))
  const requests=[]
  await checkout.route(ORIGIN+'/**/'+order,route=>{

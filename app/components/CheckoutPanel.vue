@@ -1,5 +1,5 @@
 <script setup>
-const {id,title,amount,qr,sandbox,canQuery} = useSite().value
+const {id,title,amount,qr,sandbox,canQuery,waiting,expired,remaining,item} = useSite().value
 const message=ref('正在等待支付宝确认…')
 const messages={waiting:'已查到交易，等待买家付款。',not_found:'暂未查到交易。如已付款，请勿重复支付。',error:'查单失败，正在重试。请勿重复支付。'}
 let timer, end, nextQuery
@@ -21,9 +21,13 @@ async function poll(){
   else location.replace('/mine')
 }
 onMounted(()=>{
+  if(waiting){
+    timer=setTimeout(()=>location.reload(),1500)
+    return
+  }
   if(!qr)return
   nextQuery=Date.now()+15000
-  end=Date.now()+900000
+  end=Date.now()+remaining*1000
   timer=setTimeout(poll,3000)
 })
 onBeforeUnmount(()=>{clearTimeout(timer);abort.abort()})
@@ -31,15 +35,20 @@ onBeforeUnmount(()=>{clearTimeout(timer);abort.abort()})
 <template>
   <section class="panel">
     <h2>{{ title }}　{{ money(amount) }}</h2><small>订单号 {{ id }}</small>
-    <template v-if="qr">
-      <p>支付宝当面付 · 请在 15 分钟内使用{{ sandbox?'支付宝沙箱客户端（沙箱买家）':'支付宝' }}扫码。付款确认后自动跳转。</p>
+    <p v-if="waiting" role="status">正在生成付款码，页面会自动刷新。</p>
+    <template v-else-if="expired">
+      <p>付款码暂不可用。如果已扫码，请先查单，避免重复付款。</p>
+      <BuyButton :item="item" label="重试原订单" />
+    </template>
+    <template v-else-if="qr">
+      <p>支付宝当面付 · 请使用{{ sandbox?'支付宝沙箱客户端（沙箱买家）':'支付宝' }}扫码。付款确认后自动跳转。</p>
       <img width="240" :data-sandbox="String(sandbox)" :data-order="id" :src="qr" alt="支付宝付款码">
     </template>
     <template v-else>
       <p>仅本机演示，不会真实扣款。</p>
       <form method="post" :action="'/simulate/'+id"><button>模拟支付成功</button></form>
     </template>
-    <p v-if="canQuery" role="status">{{ message }}</p>
+    <p v-if="canQuery&&qr" role="status">{{ message }}</p>
     <p><a href="/mine">查看订单</a></p>
   </section>
 </template>

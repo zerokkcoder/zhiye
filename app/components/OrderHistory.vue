@@ -9,6 +9,7 @@ const labels = {paid:'已付款',pending:'未确认付款',closed:'已关闭'}
       <p>{{ o.id }} · {{ date(o.created) }} {{ admin?o.email:'' }}</p>
     </div>
     {{ labels[o.state] }}
+    <a v-if="o.resumable&&o.email===email&&o.state==='pending'" class="btn" :href="'/checkout/'+o.id">继续支付</a>
     <form v-if="canQuery&&o.email===email&&o.state==='pending'" method="post" :action="'/refresh/'+o.id">
       <button>重新查单</button>
     </form>

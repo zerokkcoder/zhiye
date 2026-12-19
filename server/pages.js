@@ -10,7 +10,10 @@ export function registerPages(app,db,login,staff){
   app.get('/terms',req=>req.view('terms'))
   app.get('/mine',login,async(req,res)=>{
     const {email,access,present}=req.services.viewer
-    const history=await all(orders+' WHERE o.email=? ORDER BY o.created DESC',email)
+    const history=await all(`SELECT o.id,o.email,o.amount,o.state,o.created,c.title,
+      (k.order_id IS NOT NULL AND k.valid_until>UNIX_TIMESTAMP()) AS resumable
+      FROM orders o LEFT JOIN courses c ON c.id=o.course LEFT JOIN checkouts k ON k.order_id=o.id
+      WHERE o.email=? ORDER BY o.created DESC`,email)
     const courses=(await all("SELECT "+fields+" FROM courses WHERE status IN ('live','offline') ORDER BY status,id DESC"))
       .filter(access).filter((c,i,a)=>a.findIndex(x=>x.slug===c.slug)===i).map(present)
     return req.view('mine',{orders:history,courses})

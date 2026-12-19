@@ -9,6 +9,79 @@ import {createServer} from 'node:http'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {AlipaySdk} from 'alipay-sdk'
 
+test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原订单，付款后不可复购',async t=>{
+ const db=await database('test')
+ const course=await submit(db,'examples/layout')
+ await db.run("UPDATE courses SET status='live' WHERE id=?",course)
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const origin='http://127.0.0.1:'+server.address().port
+ const calls=[]
+ let fail=false
+ const pay={sandbox:true,ready:()=>true,async create(id){
+   calls.push(id)
+   await new Promise(resolve=>setTimeout(resolve,80))
+   if(fail)throw Error('timeout')
+   return 'https://example.org/'+id
+ }}
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
+ let cookie=''
+ const post=(path,params={})=>fetch(origin+path,{headers:{origin,cookie},redirect:'manual',method:'POST',body:new URLSearchParams(params)})
+ const get=path=>fetch(origin+path,{headers:{cookie},redirect:'manual'})
+ const login=async email=>{cookie=(await post('/login',{email})).headers.get('set-cookie').split(';')[0]}
+ await login('student@example.com')
+ const results=await Promise.all(Array.from({length:6},()=>post('/buy/'+course)))
+ assert.equal(calls.length,1)
+ const path='/checkout/'+calls[0]
+ for(const r of results){
+   assert.equal(r.status,303)
+   assert.equal(r.headers.get('location'),path)
+ }
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,1)
+ const qr=async()=>{
+   const page=await (await get(path)).text()
+   return page.match(/data:image\/png;base64,[A-Za-z0-9+/=]+/)?.[0]
+ }
+ const code=await qr()
+ assert.ok(code)
+ assert.equal(await qr(),code)
+ const mine=await (await get('/mine')).text()
+ assert.ok(mine.includes(path))
+ assert.doesNotMatch(mine,/data:image\/png/)
+ await login('admin@example.com')
+ assert.equal((await get(path)).status,404)
+ const version=await submit(db,'examples/layout')
+ await post('/review/'+version,{status:'live',reason:''})
+ await login('student@example.com')
+ assert.equal((await post('/buy/'+version)).headers.get('location'),path)
+ assert.equal(calls.length,1)
+ await db.run("UPDATE orders SET state='paid',paid=UNIX_TIMESTAMP() WHERE id=?",calls[0])
+ assert.equal((await get(path)).headers.get('location'),'/mine')
+ assert.equal((await post('/buy/'+version)).status,409)
+ await login('admin@example.com')
+ fail=true
+ assert.equal((await post('/buy/'+version)).status,502)
+ fail=false
+ assert.equal((await post('/buy/'+version)).status,303)
+ assert.notEqual(calls[0],calls[1])
+ assert.equal(calls[1],calls[2])
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,2)
+ await db.run("INSERT INTO orders(id,email,amount,created) VALUES('existing','admin@example.com',4900,UNIX_TIMESTAMP())")
+ const legacy=await post('/buy/month',{renewFrom:'0'})
+ assert.equal(legacy.headers.get('location'),'/checkout/existing')
+ assert.equal(calls.at(-1),'existing')
+ await db.run("UPDATE checkouts SET valid_until=UNIX_TIMESTAMP()-1 WHERE order_id='existing'")
+ assert.match(await (await get('/checkout/existing')).text(),/重试原订单/)
+ assert.equal((await post('/buy/month')).headers.get('location'),'/checkout/existing')
+ assert.equal(calls.at(-1),'existing')
+ await db.run("UPDATE orders SET state='closed' WHERE id='existing'")
+ const fresh=await post('/buy/month')
+ assert.equal(fresh.status,303)
+ assert.notEqual(fresh.headers.get('location'),'/checkout/existing')
+ assert.equal((await db.get("SELECT COUNT(*) n FROM orders WHERE course IS NULL")).n,2)
+})
+
 test('正式站漏通知时仅本人能查单，异常不入账，晚到回调不重复开通',async t=>{
  const db=await database('test')
  const server=createServer().listen(0,'127.0.0.1')
@@ -113,7 +186,9 @@ test('沙箱下单及主动查单，拒绝模拟付款、订单错配和金额�
  const login=await post('/login',{email:'student@example.com'})
  cookie=login.headers.get('set-cookie').split(';')[0]
  const checkout=await post('/buy/'+id)
- assert.match(await checkout.text(),/data-sandbox="true"/)
+ assert.equal(checkout.status,303)
+ const page=await fetch(origin+checkout.headers.get('location'),{headers:{cookie}})
+ assert.match(await page.text(),/data-sandbox="true"/)
  const order=await db.get('SELECT * FROM orders')
  assert.equal((await post('/simulate/'+order.id)).status,404)
  const refresh=async()=> (await (await post('/refresh/'+order.id)).json()).state
@@ -172,7 +247,7 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await request('/course/1/2',403)
  await request('/login',302,{email:'student@example.com'})
  await request('/review/1',403,{status:'offline',reason:''})
- await request('/buy/1',200,{amount:'1'})
+ await request('/buy/1',303,{amount:'1'})
  const order=await db.get('SELECT * FROM orders')
  assert.equal(order.amount,3900)
  await request('/content/1/2',403)
@@ -183,10 +258,18 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await db.run("UPDATE courses SET status='offline'")
  await request('/content/1/2')
  await request('/buy/1',409,{})
- await request('/buy/month',200,{})
+ await request('/buy/month',303,{renewFrom:'0'})
+ await request('/buy/month',303,{renewFrom:'0'})
  const month=await db.get('SELECT * FROM orders WHERE course IS NULL')
  await request('/simulate/'+month.id,302,{})
- assert.ok(await expiry(db,month.email)>Date.now()/1000)
+ const until=await expiry(db,month.email)
+ assert.ok(until>Date.now()/1000)
+ await request('/buy/month',303,{renewFrom:'0'})
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders WHERE course IS NULL')).n,1)
+ await request('/buy/month',303,{renewFrom:String(until)})
+ const renewal=await db.get("SELECT * FROM orders WHERE course IS NULL AND state='pending'")
+ await request('/simulate/'+renewal.id,302,{})
+ assert.equal(await expiry(db,month.email),until+30*86400)
 })
 test('支付宝验签失败、金额不符、重放、退款关闭、月卡叠加',async()=>{
  const db=await database('test')
