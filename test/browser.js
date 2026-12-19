@@ -56,6 +56,35 @@ try{
  const frame=p.frameLocator('iframe')
  await frame.getByRole('button').first().click()
  await frame.getByText(/答对了/).waitFor()
+ // Exercise the browser boundary independently of the import checks.
+ const probe=await browser.newPage()
+ const sink=createServer((req,res)=>{hits++;res.writeHead(200,{'Access-Control-Allow-Origin':'*'});res.end()})
+ let hits=0
+ sink.listen(0,'127.0.0.1')
+ await once(sink,'listening')
+ try{
+   await probe.context().addCookies([{name:'isolation_test',value:'visible',url:ORIGIN}])
+   const url=ORIGIN+'/course/3/1'
+   await probe.goto(url)
+   assert.ok(await probe.evaluate(()=>document.cookie.includes('isolation_test=visible')))
+   const iframe=probe.frame({url:ORIGIN+'/content/3/1'})
+   const result=await iframe.evaluate(async endpoint=>{
+     const blocked={}
+     try{document.cookie}catch{blocked.cookie=true}
+     try{parent.document.title}catch{blocked.parent=true}
+     try{top.location.href=endpoint}catch{blocked.top=true}
+     const violation=new Promise(resolve=>{
+       document.addEventListener('securitypolicyviolation',e=>resolve(e.effectiveDirective),{once:true})
+       setTimeout(()=>resolve('timeout'),2000)
+     })
+     try{await fetch(endpoint)}catch{blocked.fetch=true}
+     blocked.directive=await violation
+     return blocked
+   },'http://127.0.0.1:'+sink.address().port+'/offline-check')
+   assert.deepEqual(result,{cookie:true,parent:true,top:true,fetch:true,directive:'connect-src'})
+   assert.equal(probe.url(),url)
+   assert.equal(hits,0)
+ }finally{await probe.close();sink.close()}
  await p.goto(ORIGIN+'/admin')
  await p.getByText('管理员登录').waitFor()
  await p.getByText('管理员体验').click()

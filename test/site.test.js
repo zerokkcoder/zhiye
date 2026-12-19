@@ -12,9 +12,70 @@ import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../app/billing.js'
 import {SMTPServer} from 'smtp-server'
 import {Secret,TOTP} from 'otpauth'
-import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync,rmSync,symlinkSync,linkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {prepareLesson} from '../server/lesson.js'
+
+test('SEC-03 限制课件目录、链接文件、类型、字节总量与外部依赖',async t=>{
+ mkdirSync('private',{recursive:true})
+ const root=mkdtempSync(join(process.cwd(),'private','test-course-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const dir=join(root,'package')
+ mkdirSync(join(dir,'lessons'),{recursive:true})
+ const write=(name,value)=>writeFileSync(join(dir,name),value)
+ const manifest=(files=['0001-a.html','0002-b.html'])=>write('course.json',JSON.stringify({
+   slug:'fixture',title:'示例',intro:'测试',category:'测试',art:1,priceFen:100,
+   lessons:files.map(file=>({file,title:'标题'}))
+ }))
+ const db=await database('test')
+ t.after(()=>db.close())
+ await assert.rejects(submit(db,'studio'),/目录/)
+ await assert.rejects(submit(db,'examples/layout/../photo'),/目录/)
+ manifest()
+ write('lessons/0001-a.html','<p>第一课</p>')
+ write('lessons/0002-b.html','<p>第二课</p>')
+ const junction=join(root,'redirect')
+ symlinkSync(dir,junction,'junction')
+ await assert.rejects(submit(db,junction),/链接|联接/)
+ rmdirSync(junction)
+ const duplicate=join(root,'copy')
+ linkSync(join(dir,'lessons','0001-a.html'),duplicate)
+ await assert.rejects(submit(db,dir),/硬链接/)
+ unlinkSync(duplicate)
+ for(const file of ['../outside.html','0002-b.js','0001-a.html']){
+   manifest(['0001-a.html',file])
+   await assert.rejects(submit(db,dir),/文件名/)
+ }
+ manifest()
+ write('lessons/0002-b.html','文'.repeat(670000))
+ await assert.rejects(submit(db,dir),/大小超限/)
+ mkdirSync(join(dir,'assets'))
+ write('assets/base.css',' '.repeat(800000))
+ const files=Array.from({length:26},(_,i)=>String(i+1).padStart(4,'0')+'-step.html')
+ manifest(files)
+ for(const file of files)write('lessons/'+file,'<link rel="stylesheet" href="../assets/base.css"><p>正文</p>')
+ await assert.rejects(submit(db,dir),/总大小/)
+ manifest()
+ write('lessons/0002-b.html','<script src="../assets/app.js"></script>')
+ write('assets/app.js','fetch("/resource")')
+ await assert.rejects(submit(db,dir),/网络/)
+ assert.equal((await db.get('SELECT COUNT(*) n FROM courses')).n,0)
+ for(const source of [
+   '<img src="https://example.invalid/p.png">','<img srcset="remote.png 2x">',
+   '<style>@import "remote.css"</style>','<p style="background:url(remote.jpg)">',
+   '<script src="../../other.js"></script>','<script>import("./module.js")</script>',
+   '<meta http-equiv="refresh" content="0">','<iframe></iframe>','<form></form>',
+   '<template><img src="/image"></template>','<button onclick="go()">','<object></object>'
+ ])assert.throws(()=>prepareLesson(source),undefined,source)
+ write('assets/app.js','document.querySelector("p")')
+ write('lessons/0001-a.html','<img src="data:image/png;base64,AAAA"><a href="https://example.org/">参考</a>')
+ const id=await submit(db,dir)
+ const {html}=await db.get('SELECT html FROM lessons WHERE course=? AND num=1',id)
+ assert.match(html,/data:image\/png/)
+ assert.match(html,/参考 https:\/\/example.org/)
+ assert.doesNotMatch(html,/href=/)
+})
 
 test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与审核记录隔离',async t=>{
  const db=await database('test')
@@ -761,7 +822,11 @@ test('审核、隔离、购买、下架、续费',async t=>{
  const detail=await request('/course/1')
  assert.doesNotMatch(detail,/private-review-note|admin@example.com|querySelectorAll/)
  await request('/course/1/1')
- assert.match(await request('/content/1/1'),/querySelectorAll/)
+ const lesson=await request('/content/1/1')
+ assert.match(lesson,/querySelectorAll/)
+ await db.run('UPDATE lessons SET html=? WHERE course=1 AND num=1','<iframe src="/"></iframe>')
+ await request('/content/1/1',422)
+ await db.run('UPDATE lessons SET html=? WHERE course=1 AND num=1',lesson)
  await request('/content/1/2',403)
  await request('/course/1/2',403)
  await request('/login',302,{email:'student@example.com'})

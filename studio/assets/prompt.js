@@ -8,6 +8,7 @@ const select=document.querySelector('select'),out=document.querySelector('textar
 function refresh(){
  const [a,b,c]=fields.map(x=>x.value.trim())
  out.value='/teach 请用中文教我。我代表的目标学员是'+a+'。最终要能'+b+'。练习方式为'+c+'。我会把试学成熟的内容改编为公开销售的互动课程。请先确认起点和目标，找可信的一手资料，规划 4 个递进的短课，每课只完成一个任务。这次只生成第一节 HTML 试听课，含独立小成果和即时反馈，样式和交互放在 assets。'
+ out.value+='课件须离线运行，使用 ../assets/ 下的 CSS 和普通 JS，在脚本中注册事件。不要使用远程资源、网络请求、页面跳转、表单提交或嵌套 iframe。参考网址供复制，图片使用 Base64 位图。每个共享文件不超过 1 MB，内嵌后每课不超过 2 MB，全课不超过 20 MB。'
 }
 select.onchange=()=>{fields.forEach((x,i)=>x.value=examples[select.selectedIndex][i]);refresh()}
 fields.forEach(x=>x.oninput=refresh)

@@ -4,6 +4,7 @@ import {rateLimit} from 'express-rate-limit'
 import {randomBytes,createHash} from 'node:crypto'
 import {registerAuth} from './auth.js'
 import {adminFactor,recordAdmin,registerAdmin} from './admin.js'
+import {prepareLesson} from './lesson.js'
 import {registerPages} from './pages.js'
 import {registerCheckout} from './checkout.js'
 import {registerRefunds} from './refunds.js'
@@ -72,7 +73,7 @@ export function site(db,env,pay=alipay(env)){
     const visible=c=>!!c&&(admin||c.status==='live'||(c.status==='offline'&&owned.has(c.slug)))
     const present=c=>({...c,owned:owned.has(c.slug),access:access(c)})
     req.services={
-      db,recordAdmin,viewer:{email,admin,owned,access,visible,present},
+      db,recordAdmin,prepareLesson,viewer:{email,admin,owned,access,visible,present},
       refresh:(id,email,source)=>refreshOrder(db,pay,id,email,source)
     }
     const enabled=sandbox?pay.ready():demo||!!pay

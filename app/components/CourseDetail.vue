@@ -16,7 +16,7 @@ const path = '/course/'+course.id+'/'
         <p v-else>{{ lesson.num }}. {{ lesson.title }} · 付费</p>
       </template>
     </section>
-    <iframe v-if="num" title="互动课件" sandbox="allow-scripts" :src="'/content/'+course.id+'/'+num"></iframe>
+    <iframe v-if="num" title="互动课件" sandbox="allow-scripts" referrerpolicy="no-referrer" :src="'/content/'+course.id+'/'+num"></iframe>
     <section v-else><img :src="'/static/'+course.art+'.svg'" alt="">
       <p><a class="btn" :href="path+1">开始第一课 →</a></p>
     </section>
