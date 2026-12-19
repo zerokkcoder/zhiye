@@ -11,6 +11,107 @@ import {AlipaySdk} from 'alipay-sdk'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../app/billing.js'
 
+test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与课件权限一致',async t=>{
+ const db=await database('test')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const origin='http://127.0.0.1:'+server.address().port,email='student@example.com'
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin}))
+ const post=(cookie,path,data)=>fetch(origin+path,{method:'POST',headers:{origin,cookie},redirect:'manual',body:new URLSearchParams(data)})
+ const login=async email=>(await post('','/login',{email})).headers.get('set-cookie').split(';')[0]
+ const student=await login(email),admin=await login('admin@example.com')
+ const get=(path,cookie=student)=>fetch(origin+path,{headers:{cookie},redirect:'manual'})
+ const review=async(id,status)=>assert.equal((await post(admin,'/review/'+id,{status,reason:'测试'})).status,302)
+ const check=async(id,expected,cookie=student)=>{
+   const catalog=await get('/course/'+id,cookie)
+   assert.equal(catalog.status,expected===404?404:200)
+   const html=(await catalog.text()).split('</main>')[0]
+   assert.equal(html.includes('href="/course/'+id+'/2"'),expected===200,'目录 '+id)
+   for(const prefix of ['/course/','/content/']){
+     for(const [num,status] of [[1,expected===404?404:200],[2,expected]]){
+       const path=prefix+id+'/'+num
+       const res=await get(path,cookie)
+       assert.equal(res.status,status,path)
+       await res.text()
+     }
+   }
+ }
+ const mine=async(...ids)=>{
+   const html=(await (await get('/mine')).text()).split('</main>')[0]
+   const cards=[...html.matchAll(/href="\/course\/(\d+)" class="card"/g)].map(m=>Number(m[1]))
+   assert.deepEqual(cards.sort(),ids.sort())
+ }
+ const css=await submit(db,'examples/layout'),photo=await submit(db,'examples/photo')
+ await review(css,'live')
+ await review(photo,'live')
+ const start=Math.floor(Date.now()/1000),month=30*86400
+ t.mock.timers.enable({apis:['Date'],now:start*1000})
+ const paid=async(id,course,time)=>db.run(`INSERT INTO orders(id,email,course,amount,state,created,paid)
+   VALUES(?,?,?,4900,'paid',?,?)`,id,email,course,time,time)
+ await paid('first',null,start-month)
+ await paid('owned',css,start-1)
+ await check(photo,403)
+ await check(css,200)
+ await mine(css)
+ await paid('renew',null,start)
+ await check(photo,200)
+ await check(photo,403,'')
+ await mine(css,photo)
+ await review(photo,'offline')
+ await check(photo,404)
+ await mine(css)
+ await review(photo,'live')
+ await check(photo,200)
+ const photoUpdate=await submit(db,'examples/photo')
+ await review(photoUpdate,'live')
+ await check(photo,404)
+ await check(photoUpdate,200)
+ await mine(css,photoUpdate)
+ await review(photo,'live')
+ await check(photoUpdate,404)
+ await check(photo,200)
+ const next=await submit(db,'examples/layout')
+ await check(next,404)
+ await review(next,'live')
+ await check(css,200)
+ await check(next,200)
+ await mine(next,photo)
+ await review(next,'offline')
+ await check(next,200)
+ await check(next,404,'')
+ await mine(next,photo)
+ await review(css,'live')
+ await mine(css,photo)
+ t.mock.timers.setTime((start+1)*1000)
+ await paid('early',null,start+1)
+ assert.equal(await expiry(db,email),start+2*month)
+ t.mock.timers.setTime((start+2*month)*1000-1)
+ await check(photo,200)
+ t.mock.timers.setTime((start+2*month)*1000)
+ await check(photo,403)
+ await check(css,200)
+ await check(next,200)
+ await mine(css)
+ t.mock.timers.setTime((start+2*month+60)*1000)
+ await paid('restart',null,start+2*month+60)
+ assert.equal(await expiry(db,email),start+3*month+60)
+ await check(photo,200)
+ const approve=async(version,amount)=>{
+   assert.equal((await post(student,'/refund/restart',{version,reason:'月卡退款'})).status,303)
+   const {id}=await db.get("SELECT id FROM refunds WHERE active_order='restart'")
+   assert.equal((await post(admin,'/admin/refund/'+id,{version:0,action:'approve',amount,confirm:'yes'})).status,303)
+ }
+ await approve(0,'9')
+ assert.equal(await expiry(db,email),start+3*month+60)
+ await check(photo,200)
+ await approve(1,'40')
+ assert.equal(await expiry(db,email),start+2*month)
+ await check(photo,403)
+ await check(css,200)
+ await mine(css)
+})
+
 test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响原订单',async t=>{
  const db=await database('test')
  const server=createServer().listen(0,'127.0.0.1')

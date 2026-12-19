@@ -93,6 +93,10 @@ try{
  assert.equal(p.url(),checkoutUrl)
  await p.getByText('模拟支付成功').click()
  await p.getByText(/月卡有效至/).waitFor()
+ await p.locator('.card[href="/course/2"]').click()
+ await p.locator('a[href="/course/2/2"]').click()
+ await p.frameLocator('iframe').getByRole('button').first().waitFor()
+ await p.getByText('我的学习').click()
  await p.getByText('申请退款',{exact:true}).click()
  await p.getByLabel('退款原因').fill('测试退还月卡')
  await p.getByText('提交退款申请').click()
@@ -108,6 +112,12 @@ try{
  await p.getByText('我的学习').click()
  await p.getByText('已全额退款').waitFor()
  assert.equal(await p.getByText(/月卡有效至/).count(),0)
+ assert.equal(await p.locator('.card[href="/course/2"]').count(),0)
+ await p.goto(ORIGIN+'/course/2')
+ await p.getByText(/光圈与进光量 · 付费/).waitFor()
+ assert.equal(await p.locator('a[href="/course/2/2"]').count(),0)
+ assert.equal((await p.request.get(ORIGIN+'/content/2/2')).status(),403)
+ assert.equal((await p.request.get(ORIGIN+'/content/2/1')).status(),200)
  // Render a real production-mode Nuxt checkout with an isolated DB and fake gateway.
  await db.run('INSERT INTO sessions VALUES(?,?,UNIX_TIMESTAMP()+300)',
    createHash('sha256').update('fixture').digest('hex'),'fixture@example.com')
