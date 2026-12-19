@@ -344,7 +344,7 @@ test('审核、隔离、购买、下架、续费',async t=>{
   return str
  }
  await request('/content/1/1',404)
- await request('/admin',403)
+ await request('/admin',302)
  await request('/login',302,{email:'admin@example.com'})
  await request('/admin')
  await request('/content/1/2')
@@ -361,6 +361,8 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await request('/content/1/2',403)
  await request('/course/1/2',403)
  await request('/login',302,{email:'student@example.com'})
+ await request('/admin',302)
+ assert.match(await request('/login?admin=1'),/当前账号没有管理权限/)
  await request('/review/1',403,{status:'offline',reason:''})
  await request('/buy/1',303,{amount:'1'})
  const order=await db.get('SELECT * FROM orders')

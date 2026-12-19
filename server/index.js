@@ -79,7 +79,11 @@ export function site(db,env,pay=alipay(env)){
     next()
   })
   const login=(req,res,next)=>res.locals.email?next():res.redirect('/login')
-  const staff=(req,res,next)=>res.locals.admin?next():res.sendStatus(403)
+  const staff=(req,res,next)=>{
+    if(res.locals.admin)return next()
+    if(req.method==='GET')return res.redirect('/login?admin=1')
+    return res.sendStatus(403)
+  }
   registerAuth(app,{db,env,demo,cookie,hash,token,limit,now})
   registerPages(app,db,login,staff)
   registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,login})

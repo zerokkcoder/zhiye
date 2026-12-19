@@ -10,9 +10,10 @@ export function registerAuth(app,{db,env,demo,cookie,hash,token,limit,now}){
     await run('DELETE FROM sessions WHERE expires<=UNIX_TIMESTAMP() OR digest=?',req.digest)
     await run('DELETE FROM codes WHERE expires<=UNIX_TIMESTAMP()')
     await run('INSERT INTO sessions VALUES(?,?,?)',hash(sid),email,now()+86400)
-    res.cookie(cookie,sid,{...options,maxAge:86400000}).redirect('/')
+    const admin=email===(demo?'admin@example.com':env.ADMIN_EMAIL.toLowerCase())
+    res.cookie(cookie,sid,{...options,maxAge:86400000}).redirect(req.query.admin==='1'&&admin?'/admin':'/')
   }
-  app.get('/login',async (req,res)=>req.view('login',{address:''}))
+  app.get('/login',async (req,res)=>req.view('login',{address:'',adminLogin:req.query.admin==='1'}))
   app.post('/login',limit(10),async (req,res,next)=>{
     const email=String(req.body?.email||'').trim().toLowerCase()
     if(demo){
@@ -27,7 +28,7 @@ export function registerAuth(app,{db,env,demo,cookie,hash,token,limit,now}){
     const email=req.address
     await run('REPLACE INTO codes VALUES(?,?,?,0)',email,hash(code),now()+600)
     await mail.sendMail({from:env.MAIL_FROM,to:email,subject:'知页登录验证码',text:'验证码为 '+code+'，10 分钟内有效，请勿转发。'})
-    return req.view('login',{address:email})
+    return req.view('login',{address:email,adminLogin:req.query.admin==='1'})
   })
   app.post('/verify',limit(12),async (req,res)=>{
     const {email,code}=req.body||{}
