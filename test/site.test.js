@@ -3,11 +3,64 @@ import assert from 'node:assert/strict'
 import {database} from '../server/db.js'
 import {site} from '../server/index.js'
 import {submit} from '../server/import.js'
-import {notify,expiry,sandboxPay} from '../server/payment.js'
+import {notify,expiry,sandboxPay,refreshOrder} from '../server/payment.js'
 import {once} from 'node:events'
 import {createServer} from 'node:http'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {AlipaySdk} from 'alipay-sdk'
+
+test('PAY-03 超时仅按网关结果关单，延迟付款、全额退款和乱序通知不会误开课',async t=>{
+ const db=await database('test')
+ t.after(()=>db.close())
+ const email='student@example.com'
+ for(const id of ['late','timeout','refund','race','failed']){
+   await db.run('INSERT INTO orders(id,email,amount,created) VALUES(?,?,1900,UNIX_TIMESTAMP()-1000)',id,email)
+   await db.run('INSERT INTO checkouts(email,product,order_id,valid_until) VALUES(?,?,?,UNIX_TIMESTAMP()-1)',email,id,id)
+ }
+ const trade=(id,status)=>({trade_status:status,out_trade_no:id,trade_no:'tx-'+id,total_amount:'19.00'})
+ const state=async id=>(await db.get('SELECT state FROM orders WHERE id=?',id)).state
+ const pay={verify:()=>true,query:async()=>({gateway:'not_found'})}
+ assert.equal(await refreshOrder(db,pay,'late',email),'not_found')
+ assert.equal(await state('late'),'pending')
+ assert.equal(await notify(db,pay,trade('late','UNKNOWN')),false)
+ await notify(db,pay,trade('late','TRADE_SUCCESS'))
+ await notify(db,pay,trade('late','WAIT_BUYER_PAY'))
+ assert.equal(await state('late'),'paid')
+ await notify(db,pay,{...trade('late','TRADE_SUCCESS'),refund_fee:'1.00'})
+ assert.equal(await state('late'),'paid')
+ await notify(db,pay,{...trade('refund','TRADE_CLOSED'),refund_fee:'19.00'})
+ await notify(db,pay,trade('refund','TRADE_FINISHED'))
+ assert.equal(await state('refund'),'refunded')
+ await db.run("UPDATE orders SET state='failed' WHERE id='failed'")
+ pay.query=async id=>trade(id,'TRADE_SUCCESS')
+ await refreshOrder(db,pay,'failed',email)
+ assert.equal(await state('failed'),'paid')
+ pay.query=async id=>trade(id,'WAIT_BUYER_PAY')
+ const response={code:'10000',outTradeNo:'timeout',tradeNo:'tx-timeout'}
+ pay.close=sandboxPay(()=>({async exec(method,params,options){
+   assert.equal(method,'alipay.trade.close')
+   assert.deepEqual(params.bizContent,{out_trade_no:'timeout'})
+   assert.equal(options.validateSign,true)
+   return response
+ }})).close
+ response.tradeNo='wrong'
+ assert.equal(await refreshOrder(db,pay,'timeout',email),'error')
+ response.tradeNo='tx-timeout'
+ response.outTradeNo='wrong'
+ assert.equal(await refreshOrder(db,pay,'timeout',email),'error')
+ assert.equal(await state('timeout'),'pending')
+ response.outTradeNo='timeout'
+ await refreshOrder(db,pay,'timeout',email)
+ await notify(db,pay,trade('timeout','TRADE_SUCCESS'))
+ assert.equal(await state('timeout'),'closed')
+ pay.close=async id=>{
+   await notify(db,pay,trade(id,'TRADE_SUCCESS'))
+   return false
+ }
+ await refreshOrder(db,pay,'race',email)
+ assert.equal(await state('race'),'paid')
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,5)
+})
 
 test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原订单，付款后不可复购',async t=>{
  const db=await database('test')
@@ -62,6 +115,8 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  await login('admin@example.com')
  fail=true
  assert.equal((await post('/buy/'+version)).status,502)
+ assert.equal((await db.get('SELECT state FROM orders WHERE id=?',calls[1])).state,'failed')
+ assert.match(await (await get('/mine')).text(),/预下单失败/)
  fail=false
  assert.equal((await post('/buy/'+version)).status,303)
  assert.notEqual(calls[0],calls[1])
@@ -72,6 +127,7 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  assert.equal(legacy.headers.get('location'),'/checkout/existing')
  assert.equal(calls.at(-1),'existing')
  await db.run("UPDATE checkouts SET valid_until=UNIX_TIMESTAMP()-1 WHERE order_id='existing'")
+ assert.match(await (await get('/mine')).text(),/付款码已过期/)
  assert.match(await (await get('/checkout/existing')).text(),/重试原订单/)
  assert.equal((await post('/buy/month')).headers.get('location'),'/checkout/existing')
  assert.equal(calls.at(-1),'existing')
@@ -287,6 +343,6 @@ test('支付宝验签失败、金额不符、重放、退款关闭、月卡叠�
  assert.equal(await expiry(db,'a'),first+2592000)
  await notify(db,pay,{...body,trade_status:'TRADE_CLOSED'})
  await notify(db,pay,body)
- assert.equal((await db.get("SELECT state FROM orders WHERE id='1'")).state,'closed')
+ assert.equal((await db.get("SELECT state FROM orders WHERE id='1'")).state,'refunded')
  await db.close()
 })

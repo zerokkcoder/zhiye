@@ -1,5 +1,16 @@
 const fields='id,slug,title,category,intro,price,art,status'
-const orders='SELECT o.id,o.email,o.amount,o.state,o.created,c.title FROM orders o LEFT JOIN courses c ON c.id=o.course'
+// A QR deadline only changes presentation. Payment can still arrive afterwards.
+const orders=`SELECT o.id,o.email,o.amount,o.created,c.title,k.order_id IS NOT NULL AS linked,
+  CASE
+    WHEN o.state='closed' AND o.paid IS NOT NULL THEN 'refunded'
+    WHEN o.state<>'pending' THEN o.state
+    WHEN k.lease_until>UNIX_TIMESTAMP() THEN 'preparing'
+    WHEN k.valid_until>UNIX_TIMESTAMP() THEN 'pending'
+    WHEN k.valid_until=0 THEN 'failed'
+    WHEN k.valid_until IS NOT NULL OR o.created<=UNIX_TIMESTAMP()-900 THEN 'expired'
+    ELSE 'pending'
+  END AS state
+  FROM orders o LEFT JOIN courses c ON c.id=o.course LEFT JOIN checkouts k ON k.order_id=o.id`
 
 export function registerPages(app,db,login,staff){
   const {get,all}=db
@@ -10,10 +21,7 @@ export function registerPages(app,db,login,staff){
   app.get('/terms',req=>req.view('terms'))
   app.get('/mine',login,async(req,res)=>{
     const {email,access,present}=req.services.viewer
-    const history=await all(`SELECT o.id,o.email,o.amount,o.state,o.created,c.title,
-      (k.order_id IS NOT NULL AND k.valid_until>UNIX_TIMESTAMP()) AS resumable
-      FROM orders o LEFT JOIN courses c ON c.id=o.course LEFT JOIN checkouts k ON k.order_id=o.id
-      WHERE o.email=? ORDER BY o.created DESC`,email)
+    const history=await all(orders+' WHERE o.email=? ORDER BY o.created DESC',email)
     const courses=(await all("SELECT "+fields+" FROM courses WHERE status IN ('live','offline') ORDER BY status,id DESC"))
       .filter(access).filter((c,i,a)=>a.findIndex(x=>x.slug===c.slug)===i).map(present)
     return req.view('mine',{orders:history,courses})

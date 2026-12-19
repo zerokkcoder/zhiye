@@ -8,7 +8,7 @@ export default defineEventHandler(async event=>{
   const order=await db.get('SELECT state FROM orders WHERE id=? AND email=?',id,viewer.email)
   if(!order)throw createError({statusCode:404})
   if(getHeader(event,'accept')==='application/json')return {...order,gateway}
-  if(order.state==='pending'&&gateway==='error'){
+  if(['pending','failed'].includes(order.state)&&gateway==='error'){
     setResponseStatus(event,502)
     return '支付宝查单失败，请稍后重试，勿重复付款。'
   }

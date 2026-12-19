@@ -35,12 +35,14 @@ async function reserve(db,{email,course,monthly,renewFrom,token,pay}){
       return {stale:true}
     }
 
-    let order=previous?.state==='pending'?previous:null
+    let order=['pending','failed'].includes(previous?.state)?previous:null
     if(order&&(slot.valid_until>slot.clock||slot.lease_until>slot.clock))return {id:order.id}
     if(!order){
       order={id:token().slice(0,32),amount:course?.price??monthly,course:course?.id??null}
       await tx.run('INSERT INTO orders(id,email,course,amount,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',
         order.id,email,order.course,order.amount)
+    }else if(order.state==='failed'){
+      await tx.run("UPDATE orders SET state='pending' WHERE id=?",order.id)
     }
     const title=order.course?(await tx.get('SELECT title FROM courses WHERE id=?',order.course)).title:'全站月卡 · 30 天'
     const lease=pay?slot.clock+60:0
@@ -59,6 +61,17 @@ export function registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,lo
     if(item!=='month'&&!/^[1-9]\d*$/.test(item))return res.sendStatus(404)
     const course=item==='month'?null:await get("SELECT id,slug FROM courses WHERE id=? AND status='live'",item)
     if(course===undefined||course&&req.services.viewer.owned.has(course.slug))return res.sendStatus(409)
+    if(pay?.query){
+      const previous=await get(`SELECT o.id FROM checkouts k JOIN orders o ON o.id=k.order_id
+        WHERE k.email=? AND k.product=? AND o.state IN ('pending','failed')
+        AND k.lease_until<=UNIX_TIMESTAMP() AND k.valid_until<=UNIX_TIMESTAMP()`,
+        res.locals.email,course?'course:'+course.slug:'month')
+      if(previous){
+        const gateway=await req.services.refresh(previous.id,res.locals.email).catch(()=>'error')
+        if(gateway==='error'||gateway==='waiting')return res.redirect(303,'/checkout/'+previous.id)
+        if(gateway==='checked'||gateway==='unchanged')return res.redirect(303,'/mine')
+      }
+    }
     const order=await reserve(db,{email:res.locals.email,course,monthly,
       renewFrom:req.body?.renewFrom??'0',token,pay})
     if(order.conflict)return res.sendStatus(409)
@@ -66,14 +79,18 @@ export function registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,lo
 
     // Only the lease owner calls the gateway. Retries use the same out_trade_no.
     if(order.lease){
-      try{
-        const qr=await pay.create(order.id,order.amount,order.title)
-        await run(`UPDATE checkouts SET qr=?,valid_until=UNIX_TIMESTAMP()+900,lease_until=0
-          WHERE order_id=? AND lease_until=?`,qr,order.id,order.lease)
-      }catch{
-        await run('UPDATE checkouts SET lease_until=0 WHERE order_id=? AND lease_until=?',order.id,order.lease)
+      let qr
+      try{qr=await pay.create(order.id,order.amount,order.title)}
+      catch{
+        await db.transaction(async tx=>{
+          const released=await tx.run('UPDATE checkouts SET lease_until=0 WHERE order_id=? AND lease_until=?',order.id,order.lease)
+          if(released.affectedRows)await tx.run(`UPDATE orders SET state='failed'
+            WHERE id=? AND state='pending' AND provider_id IS NULL`,order.id)
+        })
         return res.status(502).send('暂时无法生成付款码。已付款请在我的学习中查单，未付款可返回重试原订单。')
       }
+      await run(`UPDATE checkouts SET qr=?,valid_until=UNIX_TIMESTAMP()+900,lease_until=0
+        WHERE order_id=? AND lease_until=?`,qr,order.id,order.lease)
     }
     res.redirect(303,'/checkout/'+order.id)
   })
@@ -84,17 +101,19 @@ export function registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,lo
       FROM orders o JOIN checkouts k ON k.order_id=o.id LEFT JOIN courses c ON c.id=o.course
       WHERE o.id=? AND o.email=?`,req.params.id,res.locals.email)
     if(!row)return res.sendStatus(404)
-    if(row.state!=='pending')return res.redirect('/mine')
+    if(!['pending','failed'].includes(row.state))return res.redirect('/mine')
     if(!res.locals.enabled)return res.status(503).send('收款暂未开通')
     const waiting=!!row.preparing
-    const expired=!waiting&&row.remaining<=0
-    const qr=pay&&!expired&&!waiting?await QRCode.toDataURL(row.qr):null
+    const failed=row.state==='failed'||(!waiting&&!row.qr&&!!pay)
+    const expired=!failed&&!waiting&&row.remaining<=0
+    const qr=pay&&!expired&&!failed&&!waiting?await QRCode.toDataURL(row.qr):null
     return req.view('checkout',{title:row.title||'全站月卡 · 30 天',id:row.id,amount:row.amount,
-      qr,waiting,expired,remaining:Math.max(0,row.remaining),item:row.course??'month'})
+      qr,waiting,failed,expired,remaining:Math.max(0,row.remaining),item:row.course??'month'})
   })
 
   if(demo&&!sandbox)app.post('/simulate/:id',login,async (req,res)=>{
-    await run("UPDATE orders SET state='paid',paid=UNIX_TIMESTAMP() WHERE id=? AND email=? AND state='pending'",req.params.id,res.locals.email)
+    await run(`UPDATE orders o JOIN checkouts k ON k.order_id=o.id SET o.state='paid',o.paid=UNIX_TIMESTAMP()
+      WHERE o.id=? AND o.email=? AND o.state='pending' AND k.valid_until>UNIX_TIMESTAMP()`,req.params.id,res.locals.email)
     res.redirect('/mine')
   })
 }
