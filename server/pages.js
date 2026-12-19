@@ -28,7 +28,10 @@ export function registerPages(app,db,login,staff){
   })
   app.get('/admin',staff,async req=>req.view('admin',{
     courses:await all('SELECT id,title,price,status,reason,reviewer FROM courses ORDER BY id DESC'),
-    orders:await all(orders+' ORDER BY o.created DESC LIMIT 100')
+    orders:await all(`SELECT history.*,p.attempts,p.last_at,p.next_at,p.result,
+      p.result='running' AND p.last_at<UNIX_TIMESTAMP()-60 AS interrupted
+      FROM (${orders} ORDER BY o.created DESC LIMIT 100) history
+      LEFT JOIN payment_checks p ON p.order_id=history.id ORDER BY history.created DESC`)
   }))
   app.get('/course/:id{/:num}',async(req,res)=>{
     const {visible,access,present}=req.services.viewer

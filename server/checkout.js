@@ -46,6 +46,8 @@ async function reserve(db,{email,course,monthly,renewFrom,token,pay}){
     }
     const title=order.course?(await tx.get('SELECT title FROM courses WHERE id=?',order.course)).title:'全站月卡 · 30 天'
     const lease=pay?slot.clock+60:0
+    if(pay?.query)await tx.run(`INSERT INTO payment_checks(order_id,next_at) VALUES(?,?)
+      ON DUPLICATE KEY UPDATE next_at=?,attempts=0,last_at=NULL,result=NULL`,order.id,lease,lease)
     await tx.run(`UPDATE checkouts SET order_id=?,qr=NULL,valid_until=?,lease_until=?
       WHERE email=? AND product=?`,order.id,pay?0:slot.clock+900,lease,email,product)
     return {...order,title,lease}

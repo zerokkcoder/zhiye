@@ -7,6 +7,7 @@ import {registerPages} from './pages.js'
 import {registerCheckout} from './checkout.js'
 import {handler} from '../.output/server/index.mjs'
 import {database} from './db.js'
+import {startRecovery} from './recovery.js'
 import {alipay,notify,expiry,refreshOrder} from './payment.js'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -97,6 +98,8 @@ export function site(db,env,pay=alipay(env)){
 if(import.meta.main){
   const env=process.env
   if(env.DEMO==='1')throw Error('本机体验请使用 npm run demo 或 npm run sandbox')
-  const app=site(await database(),env)
-  app.listen(Number(env.PORT||3000),env.HOST||'127.0.0.1',()=>console.log(env.ORIGIN))
+  const db=await database(),pay=alipay(env)
+  const app=site(db,env,pay)
+  const server=app.listen(Number(env.PORT||3000),env.HOST||'127.0.0.1',()=>console.log(env.ORIGIN))
+  startRecovery(server,db,pay,env)
 }

@@ -104,8 +104,9 @@ export async function refreshOrder(db,pay,id,email){
     WHERE o.id=? AND o.state='pending' AND k.valid_until>0 AND k.valid_until<=UNIX_TIMESTAMP()
     AND k.lease_until=0`,row.id)){
     if(!await pay.close(row.id,body.trade_no))return 'error'
-    await db.run(`UPDATE orders SET state='closed',provider_id=?
-      WHERE id=? AND state='pending' AND (provider_id IS NULL OR provider_id=?)`,
+    await db.run(`UPDATE orders o LEFT JOIN payment_checks p ON p.order_id=o.id
+      SET o.state='closed',o.provider_id=?,p.next_at=NULL
+      WHERE o.id=? AND o.state='pending' AND (o.provider_id IS NULL OR o.provider_id=?)`,
       body.trade_no,row.id,body.trade_no)
     return 'checked'
   }
@@ -134,6 +135,9 @@ async function settle(db,body,receipt=false){
       await tx.run("UPDATE orders SET state='paid',paid=UNIX_TIMESTAMP(),provider_id=? WHERE id=?",body.trade_no,row.id)
     }else if(body.trade_status==='WAIT_BUYER_PAY'&&open){
       await tx.run("UPDATE orders SET state='pending',provider_id=? WHERE id=?",body.trade_no,row.id)
+    }
+    if(credit||fullRefund||body.trade_status==='TRADE_CLOSED'){
+      await tx.run('UPDATE payment_checks SET next_at=NULL WHERE order_id=?',row.id)
     }
     if(receipt)await tx.run(`INSERT INTO receipts(order_id,trade_status,received,first_credit)
       VALUES(?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE deliveries=deliveries+1`,

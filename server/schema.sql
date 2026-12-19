@@ -34,3 +34,9 @@ CREATE TABLE IF NOT EXISTS checkouts(
  PRIMARY KEY(email,product),
  FOREIGN KEY(order_id) REFERENCES orders(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS payment_checks(
+ order_id CHAR(32) PRIMARY KEY,
+ attempts INT NOT NULL DEFAULT 0,
+ next_at BIGINT, last_at BIGINT, result VARCHAR(24),
+ INDEX(next_at), FOREIGN KEY(order_id) REFERENCES orders(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

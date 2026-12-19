@@ -8,6 +8,60 @@ import {once} from 'node:events'
 import {createServer} from 'node:http'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {AlipaySdk} from 'alipay-sdk'
+import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
+
+test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进度',async t=>{
+ const db=await database('test')
+ t.after(()=>db.close())
+ const email='student@example.com'
+ for(const [id,state] of [['retry','failed'],['paid','paid'],['new','pending']]){
+   await db.run('INSERT INTO orders(id,email,amount,state,created) VALUES(?,?,1900,?,UNIX_TIMESTAMP()-?)',
+     id,email,state,id==='new'?0:1000)
+ }
+ const job=id=>db.get('SELECT *,next_at-UNIX_TIMESTAMP() AS delay FROM payment_checks WHERE order_id=?',id)
+ const due=id=>db.run('UPDATE payment_checks SET next_at=UNIX_TIMESTAMP()-1 WHERE order_id=?',id)
+ let calls=0
+ const pay={query:async()=>{
+   calls++
+   await new Promise(resolve=>setTimeout(resolve,30))
+   throw Error('sensitive')
+ }}
+ await backfillChecks(db)
+ assert.equal(await job('paid'),undefined)
+ await Promise.all(Array.from({length:4},()=>recoverOrders(db,pay)))
+ assert.equal(calls,1)
+ const first=await job('retry')
+ assert.equal(first.result,'exception')
+ assert.ok(first.delay>45)
+ await backfillChecks(db)
+ await recoverOrders(db,pay)
+ assert.equal(calls,1)
+ pay.query=async()=>{calls++;return {gateway:'not_found'}}
+ for(let i=1;i<12;i++){
+   await due('retry')
+   await recoverOrders(db,pay)
+ }
+ await backfillChecks(db)
+ await recoverOrders(db,pay)
+ assert.equal(calls,12)
+ assert.equal((await job('retry')).next_at,null)
+ assert.equal((await job('retry')).result,'not_found')
+ assert.equal((await job('new')).attempts,0)
+ await due('new')
+ const server=createServer()
+ pay.query=async id=>{
+   calls++
+   return {out_trade_no:id,trade_no:'tx-'+id,total_amount:'19.00',trade_status:'TRADE_SUCCESS'}
+ }
+ startRecovery(server,db,pay,{})
+ server.listen(0,'127.0.0.1')
+ t.after(()=>server.close())
+ for(let i=0;i<100&&(await job('new')).result!=='checked';i++)await new Promise(r=>setTimeout(r,30))
+ assert.equal((await job('new')).result,'checked')
+ assert.equal((await job('new')).next_at,null)
+ assert.ok(await expiry(db,email)>Date.now()/1000)
+ assert.equal(calls,13)
+})
 
 test('PAY-03 超时仅按网关结果关单，延迟付款、全额退款和乱序通知不会误开课',async t=>{
  const db=await database('test')
@@ -72,7 +126,7 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  const origin='http://127.0.0.1:'+server.address().port
  const calls=[]
  let fail=false
- const pay={sandbox:true,ready:()=>true,async create(id){
+ const pay={sandbox:true,ready:()=>true,query:async()=>({gateway:'not_found'}),async create(id){
    calls.push(id)
    await new Promise(resolve=>setTimeout(resolve,80))
    if(fail)throw Error('timeout')
@@ -86,6 +140,7 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  await login('student@example.com')
  const results=await Promise.all(Array.from({length:6},()=>post('/buy/'+course)))
  assert.equal(calls.length,1)
+ assert.equal((await db.get('SELECT attempts FROM payment_checks WHERE order_id=?',calls[0])).attempts,0)
  const path='/checkout/'+calls[0]
  for(const r of results){
    assert.equal(r.status,303)
@@ -99,10 +154,14 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  const code=await qr()
  assert.ok(code)
  assert.equal(await qr(),code)
+ await db.run('UPDATE payment_checks SET next_at=UNIX_TIMESTAMP() WHERE order_id=?',calls[0])
+ await recoverOrders(db,pay)
  const mine=await (await get('/mine')).text()
+ assert.doesNotMatch(mine,/自动补查|not_found/)
  assert.ok(mine.includes(path))
  assert.doesNotMatch(mine,/data:image\/png/)
  await login('admin@example.com')
+ assert.match(await (await get('/admin')).text(),/支付宝暂无交易/)
  assert.equal((await get(path)).status,404)
  const version=await submit(db,'examples/layout')
  await post('/review/'+version,{status:'live',reason:''})
