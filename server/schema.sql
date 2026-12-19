@@ -40,3 +40,10 @@ CREATE TABLE IF NOT EXISTS payment_checks(
  next_at BIGINT, last_at BIGINT, result VARCHAR(24),
  INDEX(next_at), FOREIGN KEY(order_id) REFERENCES orders(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS payment_events(
+ id BIGINT PRIMARY KEY AUTO_INCREMENT,
+ occurred BIGINT NOT NULL, order_id CHAR(32), source VARCHAR(16) NOT NULL,
+ gateway VARCHAR(24), outcome VARCHAR(24) NOT NULL,
+ prior_state VARCHAR(16), final_state VARCHAR(16), payment_time BIGINT,
+ INDEX(occurred,id), INDEX(order_id,payment_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

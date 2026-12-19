@@ -69,7 +69,7 @@ export function registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,lo
         AND k.lease_until<=UNIX_TIMESTAMP() AND k.valid_until<=UNIX_TIMESTAMP()`,
         res.locals.email,course?'course:'+course.slug:'month')
       if(previous){
-        const gateway=await req.services.refresh(previous.id,res.locals.email).catch(()=>'error')
+        const gateway=await req.services.refresh(previous.id,res.locals.email,'retry').catch(()=>'error')
         if(gateway==='error'||gateway==='waiting')return res.redirect(303,'/checkout/'+previous.id)
         if(gateway==='checked'||gateway==='unchanged')return res.redirect(303,'/mine')
       }

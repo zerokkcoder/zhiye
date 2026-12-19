@@ -23,7 +23,7 @@ export async function recoverOrders(db,pay){
       WHERE order_id=? AND attempts=? AND next_at<=UNIX_TIMESTAMP()`,delays[attempts]??null,id,attempts)
     if(!claim.affectedRows)continue
     let result
-    try{result=await refreshOrder(db,pay,id,email)}
+    try{result=await refreshOrder(db,pay,id,email,'recovery')}
     catch{result='exception'}
     await db.run(`UPDATE payment_checks SET result=?,
       next_at=IF(? IN ('checked','unchanged','missing'),NULL,next_at)

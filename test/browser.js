@@ -60,6 +60,19 @@ try{
  await p.getByText('管理员登录').waitFor()
  await p.getByText('管理员体验').click()
  await p.waitForURL('**/admin')
+ await p.waitForFunction(()=>!!document.querySelector('#__nuxt')?.__vue_app__)
+ const day=await p.locator('input[type=date]').inputValue()
+ const bill='支付宝交易号,商户订单号,业务类型,订单金额（元）,完成时间\n12345678901234567890,missing,交易,12.34,'+day+' 12:00:00'
+ await p.locator('input[type=file]').setInputFiles({name:'bill.csv',mimeType:'text/csv',buffer:Buffer.from(bill)})
+ await p.getByText('查看当日记录').click()
+ await p.getByText(/本站缺单/).waitFor()
+ for(const label of ['导出完整对账单','导出全部审计记录']){
+   const download=p.waitForEvent('download')
+   await p.getByText(label).click()
+   const result=await download
+   assert.ok(result.suggestedFilename().endsWith(day+'.csv'))
+   assert.equal(await result.failure(),null)
+ }
  await p.getByText('审核上架',{exact:true}).click()
  await p.getByText('退出').click()
  await p.goto(ORIGIN+'/login')

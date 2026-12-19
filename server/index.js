@@ -66,7 +66,7 @@ export function site(db,env,pay=alipay(env)){
     const present=c=>({...c,owned:owned.has(c.slug),access:access(c)})
     req.services={
       db,viewer:{email,admin,owned,access,visible,present},
-      refresh:(id,email)=>refreshOrder(db,pay,id,email)
+      refresh:(id,email,source)=>refreshOrder(db,pay,id,email,source)
     }
     const enabled=sandbox?pay.ready():demo||!!pay
     Object.assign(res.locals,{email,admin,enabled})

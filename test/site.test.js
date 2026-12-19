@@ -9,6 +9,62 @@ import {createServer} from 'node:http'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {AlipaySdk} from 'alipay-sdk'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
+import {readBill,compare,csv} from '../app/billing.js'
+
+test('PAY-05 支付宝单日明细解析、双向漏单、重复、退款复核与安全导出',()=>{
+ const day='2026-12-19'
+ const text=['#支付宝交易明细','支付宝交易号,商户订单号,业务类型,商品名称,订单金额（元）,完成时间,',
+   '12345678901234567890\t,a,交易,"课程,第一节",10.01,2026-12-19 00:00:00,',
+   'tx2,b,交易,商品,12.00,2026-12-19 23:59:59,',
+   'tx2,c,交易,商品,12.00,2026-12-19 23:59:59,',
+   'tx2,b,退款,商品,-12.00,2026-12-19 23:59:59,','#合计'].join('\r\n')
+ const parse=s=>readBill(Buffer.from(s),day)
+ const local=[{id:'a',provider_id:'12345678901234567890',amount:1001},
+   {id:'b',provider_id:'tx3',amount:1100},{id:'d',provider_id:'tx4',amount:100}]
+ const rows=compare(local,parse(text))
+ const empty=parse(text.split('\r\n').slice(0,2).join('\r\n')+'\r\n#交易明细列表结束\r\n交易,0,0')
+ assert.deepEqual(compare(local,empty).map(r=>r.issue),Array(3).fill('账单缺单'))
+ assert.deepEqual(rows.map(r=>r.issue),['','重复交易、金额不符、交易号不符','重复交易、本站缺单','退款待复核','账单缺单'])
+ assert.throws(()=>parse(text.replace(day,'2026-12-18')),/日期/)
+ assert.throws(()=>parse(text.replace('10.01','10.001')),/格式/)
+ assert.throws(()=>parse(text.replace('10.01','1e2')),/格式/)
+ assert.match(csv([['=1+1','a"b']]),/"'=1\+1","a""b"/)
+})
+
+test('PAY-05 审计限管理员，拒绝伪造通知，跨日补单按付款日核对且不泄露原文',async t=>{
+ const db=await database('test')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const origin='http://127.0.0.1:'+server.address().port
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin}))
+ const email='student@example.com'
+ const body={out_trade_no:'testpay',trade_no:'tx1',trade_status:'TRADE_SUCCESS',total_amount:'49.00',
+   gmt_payment:'2025-01-01 23:59:59',buyer_id:'private-buyer',sign:'private-sign'}
+ await db.run('INSERT INTO orders(id,email,amount,created) VALUES(?,?,4900,UNIX_TIMESTAMP())',body.out_trade_no,email)
+ assert.equal(await notify(db,{verify:()=>false},body),false)
+ await refreshOrder(db,{query:async()=>body},body.out_trade_no,email,'recovery')
+ await notify(db,{verify:()=>true},body)
+ const today=new Date(Date.now()+28800000).toISOString().slice(0,10)
+ let cookie=''
+ const get=day=>fetch(origin+'/admin/payments/'+day,{headers:{cookie},redirect:'manual'})
+ const login=async email=>{
+   const r=await fetch(origin+'/login',{method:'POST',headers:{origin,cookie},body:new URLSearchParams({email}),redirect:'manual'})
+   cookie=r.headers.get('set-cookie').split(';')[0]
+ }
+ assert.equal((await get(today)).status,302)
+ await login(email)
+ assert.equal((await get(today)).status,302)
+ await login('admin@example.com')
+ assert.equal((await get('2025-02-30')).status,400)
+ const {events,sales}=await (await get(today)).json()
+ assert.equal(sales.length,0)
+ assert.deepEqual(events.map(e=>[e.source,e.outcome]),[['notify','unchanged'],['recovery','credited'],['notify','unverified']])
+ assert.equal(events[2].order_id,null)
+ assert.doesNotMatch(JSON.stringify(events),/private-|@example|tx1/)
+ assert.equal((await (await get('2025-01-01')).json()).sales.length,1)
+ assert.equal((await (await get('2025-01-02')).json()).sales.length,0)
+})
 
 test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进度',async t=>{
  const db=await database('test')

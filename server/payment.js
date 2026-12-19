@@ -82,46 +82,84 @@ export function alipay(env) {
   }
 }
 
-export async function notify(db, pay, body){
-  if(!pay || (pay.sandbox&&!['sandbox','test'].includes(db.mode)) ||
-    !body || Object.values(body).some(v=>typeof v!=='string') ||
-    !pay.verify(body)) return false
-  return settle(db,body,pay.sandbox===true)
+const statuses=['TRADE_SUCCESS','TRADE_FINISHED','TRADE_CLOSED','WAIT_BUYER_PAY']
+async function audit(db,source,outcome,row={},gateway=null,after=row.state,paymentTime=null){
+  await db.run(`INSERT INTO payment_events(occurred,order_id,source,gateway,outcome,prior_state,final_state,payment_time)
+    VALUES(UNIX_TIMESTAMP(),?,?,?,?,?,?,?)`,row.id??null,source,statuses.includes(gateway)?gateway:null,
+    outcome,row.state??null,after??null,paymentTime)
 }
 
-export async function refreshOrder(db,pay,id,email){
+export async function notify(db, pay, body){
+  if(!pay || (pay.sandbox&&!['sandbox','test'].includes(db.mode)))return false
+  let verified=false
+  try{verified=body&&Object.values(body).every(v=>typeof v==='string')&&pay.verify(body)}catch{}
+  if(!verified){
+    await audit(db,'notify','unverified')
+    return false
+  }
+  try{return await settle(db,body,'notify',pay.sandbox===true)}
+  catch(error){
+    await audit(db,'notify','exception')
+    throw error
+  }
+}
+
+export async function refreshOrder(db,pay,id,email,source='manual'){
   if(!pay?.query||!['test',pay.sandbox?'sandbox':'production'].includes(db.mode))return 'error'
   const row=await db.get('SELECT id,state FROM orders WHERE id=? AND email=?',id,email)
   if(!row)return 'missing'
   if(!['pending','failed'].includes(row.state))return 'unchanged'
+  try{return await queryOrder(db,pay,row,source)}
+  catch(error){
+    await audit(db,source,'exception',row)
+    throw error
+  }
+}
+
+async function queryOrder(db,pay,row,source){
   const body=await pay.query(row.id)
-  if(body.gateway)return body.gateway
-  if(body.out_trade_no!==row.id||!await settle(db,body))return 'error'
+  if(body.gateway||body.out_trade_no!==row.id){
+    const result=['not_found','waiting'].includes(body.gateway)?body.gateway:'error'
+    await audit(db,source,result,row)
+    return result
+  }
+  if(!await settle(db,body,source))return 'error'
   if(body.trade_status!=='WAIT_BUYER_PAY')return 'checked'
   // Only a verified, still-unpaid trade with an expired local code can be closed.
   // Do not hold a database lock while waiting on Alipay.
   if(pay.close&&await db.get(`SELECT o.id FROM orders o JOIN checkouts k ON k.order_id=o.id
     WHERE o.id=? AND o.state='pending' AND k.valid_until>0 AND k.valid_until<=UNIX_TIMESTAMP()
     AND k.lease_until=0`,row.id)){
-    if(!await pay.close(row.id,body.trade_no))return 'error'
-    await db.run(`UPDATE orders o LEFT JOIN payment_checks p ON p.order_id=o.id
-      SET o.state='closed',o.provider_id=?,p.next_at=NULL
-      WHERE o.id=? AND o.state='pending' AND (o.provider_id IS NULL OR o.provider_id=?)`,
-      body.trade_no,row.id,body.trade_no)
+    if(!await pay.close(row.id,body.trade_no)){
+      await audit(db,source,'close_failed',row)
+      return 'error'
+    }
+    await db.transaction(async tx=>{
+      const result=await tx.run(`UPDATE orders o LEFT JOIN payment_checks p ON p.order_id=o.id
+        SET o.state='closed',o.provider_id=?,p.next_at=NULL
+        WHERE o.id=? AND o.state='pending' AND (o.provider_id IS NULL OR o.provider_id=?)`,
+        body.trade_no,row.id,body.trade_no)
+      if(result.affectedRows)await audit(tx,source,'closed',{id:row.id,state:'pending'},'TRADE_CLOSED','closed')
+    })
     return 'checked'
   }
   return 'waiting'
 }
 
-async function settle(db,body,receipt=false){
-  if(!['TRADE_SUCCESS','TRADE_FINISHED','TRADE_CLOSED','WAIT_BUYER_PAY'].includes(body.trade_status))return false
-  if(!body.trade_no || !body.out_trade_no || !/^\d+(\.\d{1,2})?$/.test(body.total_amount)) return false
+async function settle(db,body,source,receipt=false){
   return db.transaction(async tx=>{
-    const row=await tx.get('SELECT * FROM orders WHERE id=? FOR UPDATE',body.out_trade_no)
-    if(!row||row.id!==body.out_trade_no||row.amount!==Math.round(Number(body.total_amount)*100)
-      ||(row.provider_id && row.provider_id!==body.trade_no))return false
+    const row=await tx.get('SELECT * FROM orders WHERE id=? FOR UPDATE',body.out_trade_no??null)
+    async function reject(reason){
+      await audit(tx,source,reason,row,body.trade_status)
+      return false
+    }
+    if(!row||row.id!==body.out_trade_no)return reject('unknown_order')
+    if(!statuses.includes(body.trade_status)||!body.trade_no)return reject('invalid')
+    if(!/^\d+(\.\d{1,2})?$/.test(body.total_amount)||row.amount!==Math.round(Number(body.total_amount)*100))
+      return reject('amount_mismatch')
+    if(row.provider_id && row.provider_id!==body.trade_no)return reject('trade_mismatch')
     const refund=body.refund_fee||'0'
-    if(!/^\d+(\.\d{1,2})?$/.test(refund)||Math.round(Number(refund)*100)>row.amount)return false
+    if(!/^\d+(\.\d{1,2})?$/.test(refund)||Math.round(Number(refund)*100)>row.amount)return reject('invalid')
     const fullRefund=Math.round(Number(refund)*100)===row.amount
     const open=['pending','failed'].includes(row.state)
     const credit=['TRADE_SUCCESS','TRADE_FINISHED'].includes(body.trade_status)&&open&&!fullRefund
@@ -139,6 +177,11 @@ async function settle(db,body,receipt=false){
     if(credit||fullRefund||body.trade_status==='TRADE_CLOSED'){
       await tx.run('UPDATE payment_checks SET next_at=NULL WHERE order_id=?',row.id)
     }
+    const after=await tx.get('SELECT state FROM orders WHERE id=?',row.id)
+    const timestamp=credit&&/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(body.gmt_payment)
+      ?Date.parse(body.gmt_payment.replace(' ','T')+'+08:00')/1000:null
+    await audit(tx,source,credit?'credited':after.state===row.state?'unchanged':'updated',
+      row,body.trade_status,after.state,Number.isFinite(timestamp)?timestamp:null)
     if(receipt)await tx.run(`INSERT INTO receipts(order_id,trade_status,received,first_credit)
       VALUES(?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE deliveries=deliveries+1`,
       row.id,body.trade_status,Number(credit))

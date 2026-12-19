@@ -26,7 +26,24 @@ export function registerPages(app,db,login,staff){
       .filter(access).filter((c,i,a)=>a.findIndex(x=>x.slug===c.slug)===i).map(present)
     return req.view('mine',{orders:history,courses})
   })
+  app.get('/admin/payments/:day',staff,async(req,res)=>{
+    const day=req.params.day
+    const start=Date.parse(day+'T00:00:00+08:00')/1000
+    if(!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isFinite(start)||
+      new Date((start+28800)*1000).toISOString().slice(0,10)!==day)return res.sendStatus(400)
+    const report=await db.transaction(async tx=>{
+      const sales=await tx.all(`SELECT o.id,o.amount,o.provider_id,o.state FROM orders o
+        LEFT JOIN payment_events e ON e.order_id=o.id AND e.payment_time IS NOT NULL
+        WHERE o.paid IS NOT NULL AND COALESCE(e.payment_time,o.paid)>=?
+        AND COALESCE(e.payment_time,o.paid)<? ORDER BY o.id`,start,start+86400)
+      const events=await tx.all(`SELECT occurred,order_id,source,gateway,outcome,prior_state,final_state
+        FROM payment_events WHERE occurred>=? AND occurred<? ORDER BY occurred DESC,id DESC`,start,start+86400)
+      return {sales,events}
+    })
+    res.json(report)
+  })
   app.get('/admin',staff,async req=>req.view('admin',{
+    today:new Date(Date.now()+28800000).toISOString().slice(0,10),
     courses:await all('SELECT id,title,price,status,reason,reviewer FROM courses ORDER BY id DESC'),
     orders:await all(`SELECT history.*,p.attempts,p.last_at,p.next_at,p.result,
       p.result='running' AND p.last_at<UNIX_TIMESTAMP()-60 AS interrupted

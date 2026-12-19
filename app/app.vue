@@ -28,6 +28,7 @@ useHead({title:site.value.course ? site.value.course.title+' · 知页' : '知�
     <ReviewQueue v-else-if="site.page==='admin'" />
     <CheckoutPanel v-else-if="site.page==='checkout'" />
     <TermsPanel v-else-if="site.page==='terms'" />
+    <BillingPanel v-if="site.page==='admin'" />
     <OrderHistory v-if="site.orders" />
   </main>
   <footer>知页　{{ site.sandbox?'支付宝沙箱':site.demo?'本机演示 · 模拟支付':'' }}
