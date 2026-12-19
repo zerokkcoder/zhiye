@@ -49,6 +49,7 @@ function refundGateway(client){
         out_trade_no:order.id,out_request_no:request.id
       })
       if(r.code!=='10000')return ['ACQ.REFUND_NOT_EXIST','ACQ.TRADE_NOT_EXIST'].includes(r.subCode)?'missing':'error'
+      if(Object.keys(r).every(k=>['code','msg','traceId'].includes(k)))return 'empty'
       if(r.outTradeNo!==order.id||r.tradeNo!==order.provider_id||r.outRequestNo!==request.id)return 'error'
       if(r.totalAmount!=null&&(!/^\d+(\.\d{1,2})?$/.test(r.totalAmount)||Math.round(Number(r.totalAmount)*100)!==order.amount))return 'error'
       if(r.refundStatus!=='REFUND_SUCCESS')return 'pending'

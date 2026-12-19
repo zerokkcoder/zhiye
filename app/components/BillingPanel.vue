@@ -7,6 +7,7 @@ const sources={notify:'异步回调',manual:'手动查单',poll:'页面轮询',r
 const outcomes={unverified:'验证失败',exception:'处理异常',unknown_order:'订单不存在',invalid:'字段无效',
   trade_mismatch:'交易号不符',amount_mismatch:'金额不符',credited:'首次入账',updated:'状态更新',
   requested:'申请退款',approve:'核准退款',rejected:'退回申请',query:'查询退款',retry:'重试退款',
+  empty:'支付宝未返回退款明细',submitting:'开始提交退款',accepted:'退款请求已受理',unconfirmed:'未确认受理',
   pending:'退款待确认',success:'退款成功',failed:'未查到退款',
   unchanged:'状态未变',closed:'已关单',close_failed:'关单失败',not_found:'暂无交易',error:'查询或校验失败',waiting:'待付款'}
 const yuan=n=>n==null?'':(n/100).toFixed(2)

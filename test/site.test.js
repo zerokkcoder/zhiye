@@ -38,6 +38,7 @@ test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响�
      return reply
    }
    assert.equal(method,'alipay.trade.fastpay.refund.query')
+   if(mode==='empty')return {code:'10000',msg:'Success',traceId:'test'}
    if(!amounts.has(b.out_request_no))return {code:'40004',subCode:'ACQ.REFUND_NOT_EXIST'}
    return {...reply,outRequestNo:mode==='mismatch'?'other':b.out_request_no,refundStatus:'REFUND_SUCCESS',
      refundAmount:mode==='wrong'?'0.01':amounts.get(b.out_request_no)}
@@ -67,8 +68,15 @@ test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响�
  assert.equal((await active('a')).state,'pending')
  await review(await active('a'),'query')
  assert.equal((await active('a')).state,'failed')
- mode='wrong'
+ mode='empty'
+ await review(await active('a'),'query')
+ assert.equal((await active('a')).state,'pending')
+ assert.deepEqual(calls,[r.id])
  await review(await active('a'),'retry')
+ assert.deepEqual(calls,[r.id,r.id])
+ assert.equal((await active('a')).state,'pending')
+ mode='wrong'
+ await review(await active('a'),'query')
  assert.deepEqual(calls,[r.id,r.id])
  assert.equal(amounts.get(r.id),'10.00')
  assert.equal((await active('a')).state,'pending')

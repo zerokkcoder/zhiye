@@ -50,13 +50,16 @@ async function claim(db,id,body,admin,simulate){
   })
 }
 
-async function execute(pay,{order,r,action}){
+async function execute(db,pay,{order,r,action}){
   // An ambiguous response never creates another out_request_no.
   if(action!=='approve'){
     const prior=await pay.queryRefund(order,r)
-    if(action==='query'||prior!=='missing')return prior
+    const emptySandbox=pay.sandbox===true&&prior==='empty'
+    if(action==='query'||(prior!=='missing'&&!emptySandbox))return prior
   }
+  await audit(db,'refund','submitting',order)
   const accepted=await pay.refund(order,r)
+  await audit(db,'refund',accepted?'accepted':'unconfirmed',order)
   const result=await pay.queryRefund(order,r)
   return result==='missing'&&accepted?'pending':result
 }
@@ -73,7 +76,7 @@ async function finish(db,{order,r},result){
       await tx.run("UPDATE orders SET state='refunded' WHERE id=? AND state='paid'",order.id)
       after='refunded'
     }
-    await audit(tx,'refund',result==='error'?'error':state,current,null,after)
+    await audit(tx,'refund',['error','empty'].includes(result)?result:state,current,null,after)
   })
 }
 
@@ -103,7 +106,7 @@ export function registerRefunds(app,{db,pay,demo,login,staff,limit}){
     if(!job)return res.status(409).send('请检查金额、确认勾选或退回理由，并刷新核实最新进度。')
     if(!job.done){
       let result='error'
-      try{result=simulate?'success':await execute(pay,job)}catch{}
+      try{result=simulate?'success':await execute(db,pay,job)}catch{}
       await finish(db,job,result)
     }
     res.redirect(303,'/admin#refunds')
