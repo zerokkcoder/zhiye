@@ -477,7 +477,11 @@ test('PAY-05 审计限管理员，拒绝伪造通知，跨日补单按付款日�
 
 test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进度',async t=>{
  const db=await database('test')
- t.after(()=>db.close())
+ const server=createServer()
+ t.after(async()=>{
+   if(server.listening)await new Promise(resolve=>server.close(resolve))
+   await db.close()
+ })
  const email='student@example.com'
  for(const [id,state] of [['retry','failed'],['paid','paid'],['new','pending']]){
    await db.run('INSERT INTO orders(id,email,amount,state,created) VALUES(?,?,1900,?,UNIX_TIMESTAMP()-?)',
@@ -513,14 +517,12 @@ test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进�
  assert.equal((await job('retry')).result,'not_found')
  assert.equal((await job('new')).attempts,0)
  await due('new')
- const server=createServer()
  pay.query=async id=>{
    calls++
    return {out_trade_no:id,trade_no:'tx-'+id,total_amount:'19.00',trade_status:'TRADE_SUCCESS'}
  }
  startRecovery(server,db,pay,{})
  server.listen(0,'127.0.0.1')
- t.after(()=>server.close())
  for(let i=0;i<100&&(await job('new')).result!=='checked';i++)await new Promise(r=>setTimeout(r,30))
  assert.equal((await job('new')).result,'checked')
  assert.equal((await job('new')).next_at,null)

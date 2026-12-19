@@ -1,0 +1,12 @@
+GRANT SELECT ON zhiye.* TO 'zhiye_app'@'localhost';
+GRANT INSERT, UPDATE, DELETE ON zhiye.codes TO 'zhiye_app'@'localhost';
+GRANT INSERT, DELETE ON zhiye.sessions TO 'zhiye_app'@'localhost';
+GRANT INSERT ON zhiye.admin_grants TO 'zhiye_app'@'localhost';
+GRANT INSERT, UPDATE ON zhiye.admin_totp TO 'zhiye_app'@'localhost';
+GRANT INSERT ON zhiye.admin_events TO 'zhiye_app'@'localhost';
+GRANT UPDATE ON zhiye.courses TO 'zhiye_app'@'localhost';
+GRANT INSERT, UPDATE ON zhiye.orders TO 'zhiye_app'@'localhost';
+GRANT INSERT, UPDATE ON zhiye.checkouts TO 'zhiye_app'@'localhost';
+GRANT INSERT, UPDATE ON zhiye.payment_checks TO 'zhiye_app'@'localhost';
+GRANT INSERT ON zhiye.payment_events TO 'zhiye_app'@'localhost';
+GRANT INSERT, UPDATE ON zhiye.refunds TO 'zhiye_app'@'localhost';

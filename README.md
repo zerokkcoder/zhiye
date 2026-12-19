@@ -2,7 +2,7 @@
 
 [开发计划、验收条件与完成记录](TODO.md)
 
-本机使用 Node.js 24.12+、MySQL 5.7.26 和 Chrome。线上建议用受支持的 MySQL 8.4 LTS 及独立最小权限账户。不要把本地 root 配置带到服务器。当前只在本机运行。
+本机使用 Node.js 24.12+ 和 Chrome，兼容本机 MySQL 5.7.26，生产目标为 MySQL 8.0。不要把本地 root 配置带到服务器。当前只在本机运行。
 
 ## 全栈单体架构
 
@@ -34,7 +34,38 @@ npm run dev
 4. 在首页开通月卡，确认全部在架课程可学。再次购买增加 30 天。单课买断不受月卡到期或下架影响。
 5. 执行 `npm test` 和 `npm run browser`。测试使用 zhiye_test 内的随机前缀表并清理本轮测试表。浏览器测试需要本地 Chrome 和空闲端口 3257。
 
-新机器先执行 `npm ci`，复制 .env.example 为 .env，填写 MySQL 账号并预建不同的 utf8mb4 数据库。测试库一栏留空时使用演示库内的独立临时命名表。程序自动按 `server/schema.sql` 初始化表。数据库使用 InnoDB，课程和课时在一个事务中导入。旧版 data/demo.sqlite 仅作本机留存，网站已不再使用它。
+新机器先执行 `npm ci`，复制 .env.example 为 .env，填写 MySQL 账号并预建不同的 utf8mb4 数据库。测试库一栏留空时使用演示库内的独立临时命名表。仅演示、沙箱和自动测试启动时自动迁移。正式站须先单独迁移。数据库使用 InnoDB，课程和课时在一个事务中导入。旧版 data/demo.sqlite 仅作本机留存，网站已不再使用它。
+
+## MySQL 8.0 数据库升级
+
+升级范围为网站表结构，已有 MySQL 服务保持原版本。线上发布前核对 8.0 的具体补丁版本和安全维护安排。使用独立的 utf8mb4 库、InnoDB、至少 4 MiB 的 `max_allowed_packet`，同步两端时钟，数据库建议使用 UTC。远程连接设置 `MYSQL_SSL_CA` 为可信 CA 文件路径，`MYSQL_HOST` 须匹配证书。本机使用 caching_sha2_password 且无 TLS 时，可将 `MYSQL_SERVER_PUBLIC_KEY` 指向从可信渠道取得的服务器公钥文件。公钥仅保护密码交换，不能加密业务流量。
+
+### 发布顺序
+
+1. 预建专用数据库。三个 db 命令均只操作 `MYSQL_DATABASE`。在单独的发布环境注入 `MYSQL_USER` 和 `MYSQL_PASSWORD`，迁移账号只在目标库授予 SELECT、CREATE、ALTER、INDEX、REFERENCES、INSERT、DELETE。执行 `npm run db:status`，确认连接版本、库名和当前版本。空库和未登记旧库均显示 version 0。
+2. 暂停写入，包括下单、退款、回调处理、补查、导入和后台操作。记录未完成交易，确保回调可重试。对已有库完成下方备份和恢复演练。预留索引构建空间和维护窗口。
+3. 执行 `npm run db:migrate`，再执行 `npm run db:status`，确认 version 2 且 ready 为 true。V1 按 `server/schema.sql` 补缺表并检查结构，V2 为 orders 增加 (email,created)、(created)、(state,created) 三个索引。迁移使用数据库命名锁。DDL 会隐式提交，若中断需核对状态、修复报错后重跑。遇到不兼容列或同名异构索引先人工核对，禁止直接删表重建。后续变更新增版本，保持 V1 不变。
+4. 预建独立应用账号，按实际库名、账号、来源主机调整 `server/grants.sql` 并由管理员执行。脚本只授予权限，已有多余权限需另行撤销。用 SHOW GRANTS 核对。另设导入账号，仅授予库内 SELECT 和 courses、lessons 的 INSERT。切回应用账号再 `npm start`，正式站和正式导入均只校验版本与结构。核对订单、退款、买断和月卡，恢复回调与补查，按商户订单号复核维护期间的交易。
+
+### 备份与回退
+
+Linux 示例假设生产库名为 zhiye，已用 mysql_config_editor 配置备份和恢复凭据。备份账号只需读取站点表。恢复账号仅能操作预建的全新空库 zhiye_restore。示例适用于本站无触发器的表结构。备份含用户和支付数据，应在仓库外加密存放并限制访问。
+
+```sh
+set -eu
+umask 077
+dump=$(mktemp /secure/backups/zhiyedb.XXXXXXXX)
+mysqldump --login-path=backup --single-transaction --quick --no-tablespaces \
+  --skip-triggers --skip-add-drop-table --skip-add-locks --skip-disable-keys \
+  --set-gtid-purged=OFF --column-statistics=0 --default-character-set=utf8mb4 zhiye > "$dump"
+mysql --login-path=restore --default-character-set=utf8mb4 zhiye_restore < "$dump"
+```
+
+用仅有恢复库权限的账号，在恢复库执行 `MYSQL_DATABASE=zhiye_restore npm run db:migrate` 和 `MYSQL_DATABASE=zhiye_restore npm run db:status`。核对课程和课时、订单数及各状态金额、退款、支付事件和权益到期时间。演练库禁止接入真实支付和后台补查。
+
+回退时先停写并备份。用迁移账号执行 `npm run db:rollback`，仅支持 V2 → V1，删除上述三个专用索引并保留业务表和记录。确认 version 1 后配合兼容版本代码使用，当前版本需重新迁移到 V2 才可启动。出现数据损坏时恢复到新库，核对备份后的增量、支付宝交易及退款后再切换，避免覆盖新订单或重复退款。
+
+本机专项演练只用可销毁的 MySQL 8.0 实例，监听 127.0.0.1:33386，启用 TLS。单独设置 MYSQL_HOST、MYSQL_PORT、MYSQL_PASSWORD（临时 root）、MYSQL_SERVER_PUBLIC_KEY 和 MYSQL_BIN（客户端目录），运行 `node test/database.js --disposable`。脚本创建随机库和账号，完成后清理。日常 `npm test` 无需管理账号。
 
 ## 正式邮箱登录
 
@@ -51,7 +82,7 @@ npm run dev
 3. 邮箱登录后访问 `/admin`，输入验证器的六位动态码。每 30 秒更新，允许相邻一个时间窗口，同一时间步不可重复使用。连续失败 5 次暂停 5 分钟。成功后更换会话标识，后台授权最长 30 分钟，不延长登录期限。未设置验证器时正式站不授予管理权限。3210 和 3211 本机体验身份免验证，仅允许本机访问。
 4. 管理员在 `/admin/security` 查看有效会话、撤销会话和翻阅操作记录。撤销从下一次请求生效。记录包含二次验证、会话撤销、课程审核、换版下架和退款处理。查阅资金结果请结合支付审计。
 
-升级前备份数据库，执行 `npm ci`、`npm run build` 并完成密钥配置。启动自动新建 admin_grants、admin_totp、admin_events，旧会话需重新验证。回退前限制后台访问并撤销管理员会话，保留新增表和密钥。旧版仅靠邮箱授权，不应直接开放旧后台。
+升级前备份数据库，执行 `npm ci`、`npm run build` 并完成密钥配置。迁移会新建 admin_grants、admin_totp、admin_events，旧会话需重新验证。回退前限制后台访问并撤销管理员会话，保留新增表和密钥。旧版仅靠邮箱授权，不应直接开放旧后台。
 
 ## 售后退款
 
@@ -60,7 +91,7 @@ npm run dev
 3. 3210 只模拟操作，3211 会调用支付宝沙箱，正式站核准将实际退款。核准后通过 alipay.trade.refund 原路退款，再调用 alipay.trade.fastpay.refund.query 核对签名、订单号、交易号、退款请求号、金额和成功状态。异常或超时请稍后点「查询退款结果」，即使接口返回系统异常也可能延迟成功。进程中断时等 90 秒后刷新。正式站仅在查询明确不存在时才允许「先查后重试」重发。沙箱查询返回 10000 且无任何业务字段时，也允许管理员勾选确认后重试。始终使用原请求号和原金额，不自动重发。支付审计区分重试操作、开始提交、受理和最终结果。
 4. 部分退款保留权益，可再申请退还剩余金额。累计全额退款只撤销对应买断或移除该笔月卡，按剩余有效付款记录重新计算到期时间。原订单、退款记录和支付审计保留。已收到全额退款通知的订单不会因重复付款通知恢复权益。站外部分退款不计入本站申请累计额，核准前须核对商家后台，避免两端重复操作。
 
-升级 PAY-06 前备份数据库，构建后重启自动创建 refunds 表，沙箱表名为 sandbox_refunds。回退前暂停审批，按原退款请求号核对所有未确认结果，保留退款表和审计记录，再恢复 PAY-05 代码与构建产物。旧版无法处理在途申请。正式使用前需验证商户权限、沙箱端到端退款及真实小额交易。
+升级 PAY-06 前备份数据库，迁移会创建 refunds 表，沙箱表名为 sandbox_refunds。回退前暂停审批，按原退款请求号核对所有未确认结果，保留退款表和审计记录，再恢复 PAY-05 代码与构建产物。旧版无法处理在途申请。正式使用前需验证商户权限、沙箱端到端退款及真实小额交易。
 
 ## 支付对账与审计
 
@@ -71,7 +102,7 @@ npm run dev
 
 最新支付审计以事件发生日为准，包含异步通知、页面轮询、手动查单、下单重试和后台补单，记录来源、时间、网关状态、处理结果和前后状态。未通过验证的通知不记录提交的编号。审计不保存签名、买家、邮箱、二维码或请求原文。收款优先按首次入账时支付宝返回的付款时间归日，缺失时使用本地入账时间，跨天补单需留意相邻日期。
 
-升级 PAY-05 前备份数据库，执行 `npm ci` 和 `npm run build` 后重启，自动创建 payment_events，沙箱为 sandbox_payment_events。历史订单仍能核对，升级前的审计无法补录。回退时恢复 PAY-04 代码、依赖和构建产物，保留事件表。回退期间不产生新审计。
+升级 PAY-05 前备份数据库，迁移会创建 payment_events，沙箱为 sandbox_payment_events。历史订单仍能核对，升级前的审计无法补录。回退时恢复 PAY-04 代码、依赖和构建产物，保留事件表。回退期间不产生新审计。
 
 ## 后台自动补单
 
@@ -89,7 +120,7 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
   AND (p.result<>'running' OR p.last_at<UNIX_TIMESTAMP()-60)
 ```
 
-升级 PAY-04 前备份数据库，启动时按 server/schema.sql 自动新建 payment_checks，原表无需改列。回退时停止新版进程，恢复 PAY-03 代码和构建产物，保留补查表。回退期间需手动跟进未确认交易。
+升级 PAY-04 前备份数据库，迁移会新建 payment_checks，原表无需改列。回退时停止新版进程，恢复 PAY-03 代码和构建产物，保留补查表。回退期间需手动跟进未确认交易。
 
 ## 订单状态与继续支付
 
@@ -100,7 +131,7 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 - 生成中和付款码过期由结算时间推算。预下单失败记为 `failed`，重试前先查原单，延迟到账仍可开通。付款码到期后页面隐藏二维码并补查一次。只有支付宝确认仍在等待付款时才尝试关单，关单响应需通过验签并匹配商户订单号和支付宝交易号。查无交易或网关异常时保留订单，关闭网页后由后台定时补查。
 - 已付款交易收到全额退款通知后记为 `refunded`，迟到的成功通知不会重新开通。历史已关闭且有付款时间的订单显示为已退款。部分退款保留权益。
 - PAY-03 沿用原表结构。回退到 PAY-02 前暂停下单，备份并核对 `failed` 和 `refunded` 订单，旧版无法识别这两种状态，保留历史记录。
-- 升级时先停止旧版本写入并备份数据库，再构建并启动新版本。启动会按 `server/schema.sql` 新建 `checkouts` 表，原订单表无需改列。首次购买时会尝试沿用最近两小时内同一商品最新的历史待付订单，早期重复订单需人工核对。沙箱表有 `sandbox_` 前缀。
+- 升级时先停止旧版本写入并备份数据库，再构建并启动新版本。迁移会新建 `checkouts` 表，原订单表无需改列。首次购买时会尝试沿用最近两小时内同一商品最新的历史待付订单，早期重复订单需人工核对。沙箱表有 `sandbox_` 前缀。
 - 回退时暂停下单并核对未完成交易，恢复旧版代码与构建产物，保留新增表及订单记录。旧版不具备订单复用能力。付款码属于敏感交易数据，不应输出到日志或提交数据库备份。
 
 ## 用 /teach 制作新课程
@@ -144,7 +175,7 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 
 当前未部署。生产站与演示站分离，线上不要运行 `server/local.js`。
 
-- 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci` 和 `npm run build`。保留项目入口、运行依赖和 .output 目录，构建成功后再切换版本。使用独立的生产库，按 `server/schema.sql` 建表，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
+- 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci` 和 `npm run build`。保留项目入口、运行依赖和 .output 目录，构建成功后再切换版本。使用独立的生产库，先执行上文所述数据库迁移，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
 - `npm start` 启动正式应用，反向代理转发到 127.0.0.1:3000。保留 Host，设置 X-Forwarded-Proto，覆盖 X-Forwarded-For 为真实客户端 IP。PROXY=1 对应单层受信代理。ORIGIN 填完整 HTTPS 源，末尾不带斜杠。禁止公开项目根目录、.env、private、data 和课程文件。用进程管理器保持服务运行。
 - 正式课程用 `npm run import -- ./private/课程目录` 提交，勿带 --demo。定价和审核均需人工确认。上线前完善运营主体、备案信息、隐私政策、售后与退款规则和客服联系方式，并核实所需许可。
 - 支付默认关闭。按 [支付宝官方 SDK](https://github.com/alipay/alipay-sdk-nodejs-all) 的普通公钥模式设置当面付应用、卖家 ID、应用 PKCS8 私钥和支付宝公钥文件。文件置于站点外。PAYMENT=alipay 后重启。服务端调用 alipay.trade.precreate，异步地址为 ORIGIN 加 /alipay/notify，需要公网 HTTPS 接收表单 POST。使用支付宝扫码，订单在验签、应用与卖家 ID、金额及状态校验成功后开通。每次续费手动付款，无自动扣款协议。

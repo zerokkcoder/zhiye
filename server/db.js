@@ -1,14 +1,19 @@
 import mysql from 'mysql2/promise'
 import {readFileSync} from 'node:fs'
 import {randomBytes} from 'node:crypto'
+import {schema} from './migrations.js'
 
 function queries(conn,sql){
-  async function run(q,...args){return (await conn.execute(sql(q),args))[0]}
+  // MySQL 8.0.46 can reuse the first UNIX_TIMESTAMP() comparison value
+  // across prepared executions. NOW() forces a fresh statement timestamp.
+  async function run(q,...args){
+    const statement=sql(q).replace(/\bUNIX_TIMESTAMP\(\)/gi,'UNIX_TIMESTAMP(NOW())')
+    return (await conn.execute(statement,args))[0]
+  }
   return {run,all:run,get:async(...args)=>(await run(...args))[0]}
 }
 
-export async function database(mode='production'){
-  const e=process.env
+function connection(mode,e){
   const database=({production:e.MYSQL_DATABASE,demo:e.MYSQL_DEMO_DATABASE,test:e.MYSQL_TEST_DATABASE||e.MYSQL_DEMO_DATABASE,sandbox:e.MYSQL_TEST_DATABASE||e.MYSQL_DEMO_DATABASE})[mode]
   const names=[e.MYSQL_DATABASE,e.MYSQL_DEMO_DATABASE,e.MYSQL_TEST_DATABASE].filter(Boolean).map(n=>n.toLowerCase())
   if(!e.MYSQL_USER||!database||!database.match(/^[\w-]+$/)||new Set(names).size!==names.length)
@@ -16,18 +21,19 @@ export async function database(mode='production'){
   const config={host:e.MYSQL_HOST||'127.0.0.1',port:Number(e.MYSQL_PORT||3306),
     user:e.MYSQL_USER,password:e.MYSQL_PASSWORD||'',charset:'utf8mb4'}
   if(mode!=='production'&&config.host!=='127.0.0.1')throw Error('演示和测试仅连接本机')
-  const pool=mysql.createPool({...config,database,connectionLimit:8})
+  if(e.MYSQL_SSL_CA)config.ssl={ca:readFileSync(e.MYSQL_SSL_CA),rejectUnauthorized:true,verifyIdentity:true}
+  else if(e.MYSQL_SERVER_PUBLIC_KEY)config.serverPublicKey=readFileSync(e.MYSQL_SERVER_PUBLIC_KEY)
+  return {...config,database}
+}
+
+export async function database(mode='production',env=process.env){
+  const pool=mysql.createPool({...connection(mode,env),connectionLimit:8})
   const prefix=mode==='test'?'t'+randomBytes(6).toString('hex')+'_':mode==='sandbox'?'sandbox_':''
   const sql=q=>prefix?q.replace(/\b(codes|sessions|admin_events|admin_grants|admin_totp|courses|lessons|orders|receipts|checkouts|payment_checks|payment_events|refunds)\b/g,prefix+'$1'):q
   try{
-    for(const q of readFileSync(new URL('./schema.sql',import.meta.url),'utf8').split(';')){
-      if(q.trim()) await pool.query(sql(q))
-    }
-    if(prefix)await pool.query(sql(`CREATE TABLE IF NOT EXISTS receipts(
-      order_id CHAR(32) NOT NULL, trade_status VARCHAR(32) NOT NULL,
-      received BIGINT NOT NULL, first_credit TINYINT NOT NULL, deliveries INT DEFAULT 1,
-      PRIMARY KEY(order_id,trade_status), FOREIGN KEY(order_id) REFERENCES orders(id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`))
+    const conn=await pool.getConnection()
+    try{await schema(conn,prefix,mode==='production'?'verify':'migrate')}
+    finally{conn.release()}
   }catch(error){await pool.end();throw error}
   return {mode,...queries(pool,sql),
     async transaction(fn){
@@ -42,9 +48,17 @@ export async function database(mode='production'){
     },
     async close(){
       try{
-        if(mode==='test')for(const table of ['refunds','payment_events','payment_checks','checkouts','receipts','orders','lessons','courses','admin_grants','admin_totp','admin_events','sessions','codes'])
+        if(mode==='test')for(const table of ['refunds','payment_events','payment_checks','checkouts','receipts','orders','lessons','courses','admin_grants','admin_totp','admin_events','sessions','codes','schema_migrations'])
           await pool.query('DROP TABLE '+prefix+table)
       }finally{await pool.end()}
     }
   }
+}
+
+if(import.meta.main){
+  const [action,...args]=process.argv.slice(2)
+  if(!['status','migrate','rollback'].includes(action)||args.length)throw Error('请使用 db:status、db:migrate 或 db:rollback')
+  const conn=await mysql.createConnection(connection('production',process.env))
+  try{console.log(await schema(conn,'',action))}
+  finally{await conn.end()}
 }

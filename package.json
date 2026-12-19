@@ -6,6 +6,9 @@
     "node": ">=24.12"
   },
   "scripts": {
+    "db:status": "node --env-file-if-exists=.env server/db.js status",
+    "db:migrate": "node --env-file-if-exists=.env server/db.js migrate",
+    "db:rollback": "node --env-file-if-exists=.env server/db.js rollback",
     "admin:setup": "node --env-file-if-exists=.env server/admin.js",
     "build": "nuxt build",
     "dev": "npm run build && npm run demo",
