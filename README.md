@@ -4,6 +4,26 @@
 
 本机使用 Node.js 24.12+、MySQL 5.7.26 和 Chrome。线上建议用受支持的 MySQL 8.4 LTS 及独立最小权限账户。不要把本地 root 配置带到服务器。当前只在本机运行。
 
+## 全栈单体架构
+
+一个站点只运行一个 Node 进程。Express 5 挂载 Nuxt 4 的 Nitro 请求处理器，同一域名提供服务端渲染页面、Vue 3 交互、课件和支付回调。所有表单同源提交，无需独立前端站点或跨域配置。
+
+| 位置 | 用途 |
+| --- | --- |
+| `server/index.js`、`server/auth.js`、`server/pages.js`、`server/checkout.js` | 入口、安全响应头、会话、登录、限流、页面数据与下单 |
+| `server/routes/` | Nitro 处理审核、课件读取、订单状态、补查和支付宝通知 |
+| `app/` | Vue 页面组件、站点样式和交互逻辑。只接收服务端明确选择的页面数据 |
+| `server/db.js`、`server/payment.js`、`server/import.js` | MySQL 事务、支付验签与课程导入 |
+
+首次运行请先配置下文的本地 MySQL 和 .env，然后执行以下命令。
+
+```sh
+npm ci
+npm run dev
+```
+
+`npm run dev` 构建并启动 3210 演示站。修改 Vue 组件、Nitro 路由或 Nuxt 配置后重新构建并重启。已构建时可直接使用 `npm run demo`、`npm run sandbox` 或 `npm start` 启动对应环境。测试前先运行 `npm run build`。请从项目根目录使用这些入口，直接运行 Nuxt 开发服务器不会加载本项目的会话与安全中间件。
+
 ## 本机验收
 
 打开 http://127.0.0.1:3210 。如果服务已退出，进入项目根目录运行 `npm run demo`。本机服务仅监听回环地址，禁止通过代理开放演示站。演示登录固定为两个体验身份，所有购买均模拟，数据保存在 zhiye_demo。
@@ -14,7 +34,7 @@
 4. 在首页开通月卡，确认全部在架课程可学。再次购买增加 30 天。单课买断不受月卡到期或下架影响。
 5. 执行 `npm test` 和 `npm run browser`。测试使用 zhiye_test 内的随机前缀表并清理本轮测试表。浏览器测试需要本地 Chrome 和空闲端口 3257。
 
-新机器先执行 `npm ci`，复制 .env.example 为 .env，填写 MySQL 账号并预建不同的 utf8mb4 数据库。测试库一栏留空时使用演示库内的独立临时命名表。程序自动按 schema.sql 初始化表。数据库使用 InnoDB，课程和课时在一个事务中导入。旧版 data/demo.sqlite 仅作本机留存，网站已不再使用它。
+新机器先执行 `npm ci`，复制 .env.example 为 .env，填写 MySQL 账号并预建不同的 utf8mb4 数据库。测试库一栏留空时使用演示库内的独立临时命名表。程序自动按 `server/schema.sql` 初始化表。数据库使用 InnoDB，课程和课时在一个事务中导入。旧版 data/demo.sqlite 仅作本机留存，网站已不再使用它。
 
 ## 用 /teach 制作新课程
 
@@ -47,9 +67,9 @@
 
 ## 后续 Linux 部署清单
 
-当前未部署。生产站与演示站分离，线上不要运行 demo.js。
+当前未部署。生产站与演示站分离，线上不要运行 `server/local.js`。
 
-- 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，执行 `npm ci --omit=dev`。使用独立的生产库，按 schema.sql 建表，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
+- 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci` 和 `npm run build`。保留项目入口、运行依赖和 .output 目录，构建成功后再切换版本。使用独立的生产库，按 `server/schema.sql` 建表，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
 - `npm start` 启动正式应用，反向代理转发到 127.0.0.1:3000。保留 Host，设置 X-Forwarded-Proto，覆盖 X-Forwarded-For 为真实客户端 IP。PROXY=1 对应单层受信代理。ORIGIN 填完整 HTTPS 源，末尾不带斜杠。禁止公开项目根目录、.env、private、data 和课程文件。用进程管理器保持服务运行。
 - 正式课程用 `npm run import -- ./private/课程目录` 提交，勿带 --demo。定价和审核均需人工确认。上线前完善运营主体、备案信息、隐私政策、售后与退款规则和客服联系方式，并核实所需许可。
 - 支付默认关闭。按 [支付宝官方 SDK](https://github.com/alipay/alipay-sdk-nodejs-all) 的普通公钥模式设置当面付应用、卖家 ID、应用 PKCS8 私钥和支付宝公钥文件。文件置于站点外。PAYMENT=alipay 后重启。服务端调用 alipay.trade.precreate，异步地址为 ORIGIN 加 /alipay/notify，需要公网 HTTPS 接收表单 POST。使用支付宝扫码，订单在验签、应用与卖家 ID、金额及状态校验成功后开通。每次续费手动付款，无自动扣款协议。

@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {database} from '../db.js'
-import {site} from '../server.js'
-import {submit} from '../import.js'
-import {notify,expiry,sandboxPay} from '../payment.js'
+import {database} from '../server/db.js'
+import {site} from '../server/index.js'
+import {submit} from '../server/import.js'
+import {notify,expiry,sandboxPay} from '../server/payment.js'
 import {once} from 'node:events'
 import {createServer} from 'node:http'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
@@ -158,10 +158,14 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await request('/login',302,{email:'admin@example.com'})
  await request('/admin')
  await request('/content/1/2')
- await request('/review/'+id,302,{status:'live',reason:''})
+ await request('/review/'+id,302,{status:'live',reason:'private-review-note'})
  await request('/logout',302,{})
- await request('/')
- await request('/course/1')
+ const catalog=await request('/')
+ assert.match(catalog,/id="__nuxt"/)
+ assert.match(catalog,/CSS 布局入门/)
+ assert.doesNotMatch(catalog,/private-review-note|admin@example.com|provider_id/)
+ const detail=await request('/course/1')
+ assert.doesNotMatch(detail,/private-review-note|admin@example.com|querySelectorAll/)
  await request('/course/1/1')
  assert.match(await request('/content/1/1'),/querySelectorAll/)
  await request('/content/1/2',403)
@@ -173,7 +177,8 @@ test('审核、隔离、购买、下架、续费',async t=>{
  assert.equal(order.amount,3900)
  await request('/content/1/2',403)
  await request('/simulate/'+order.id,302,{})
- await request('/mine')
+ const mine=await request('/mine')
+ assert.doesNotMatch(mine,/private-review-note|admin@example.com|provider_id/)
  await request('/content/1/2')
  await db.run("UPDATE courses SET status='offline'")
  await request('/content/1/2')

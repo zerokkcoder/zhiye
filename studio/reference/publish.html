@@ -2,7 +2,7 @@
 <body><small>知页制课工作坊　/　速查</small><h1>从课件到上架</h1>
 <p>对照 <a href="../../examples/layout/course.json">真实课程清单</a> 检查 slug、标题、分类、简介、价格和课时。priceFen 按人民币分填写，3900 表示 39 元。art 取 1、2 或 3。第一项免费，至少两项。</p>
 <p>从网站根目录运行下面的 PowerShell 命令。将最后一段换成课程所在路径。</p>
-<pre>node --env-file=.env import.js --demo ./examples/photo</pre>
+<pre>npm run import -- --demo ./examples/photo</pre>
 <p>打开 <a href="http://127.0.0.1:3210/login">本机登录</a> → 管理员体验 → 管理后台。按编号找到新版本，点标题预览，审核通过才上架。退回需填意见，修改后重新提交。</p>
 <p>退出管理员，试学首课。确认未授权时第二课无法打开。用学员体验模拟购买，再从「我的学习」检查完整内容。已购买的课程需要用另一门未购课程验证锁定状态。</p>
 <p><a href="../lessons/0001-first-course.html">返回第一课</a></p></body></html>
