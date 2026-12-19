@@ -1,5 +1,6 @@
 import {randomBytes} from 'node:crypto'
 import {audit} from './payment.js'
+import {recordAdmin} from './admin.js'
 
 async function totals(tx,id){
   const row=await tx.get(`SELECT COUNT(*) AS revision,
@@ -33,6 +34,7 @@ async function claim(db,id,body,admin,simulate){
         await tx.run(`UPDATE refunds SET state='rejected',note=?,reviewer=?,updated=UNIX_TIMESTAMP()
           WHERE id=?`,note,admin,id)
         await audit(tx,'refund','rejected',order)
+        await recordAdmin(tx,admin,'refund_reject',order.id,r.id)
         return {done:true}
       }
       if(action!=='approve'||body.confirm!=='yes')return
@@ -46,6 +48,7 @@ async function claim(db,id,body,admin,simulate){
     await tx.run(`UPDATE refunds SET state='processing',attempts=attempts+1,
       updated=UNIX_TIMESTAMP(),lease_until=UNIX_TIMESTAMP()+90 WHERE id=?`,id)
     await audit(tx,'refund',action,order)
+    await recordAdmin(tx,admin,'refund_'+action,order.id,r.id+' · ¥'+(r.amount/100).toFixed(2))
     return {order,r,action}
   })
 }

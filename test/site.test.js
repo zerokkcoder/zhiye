@@ -11,6 +11,72 @@ import {AlipaySdk} from 'alipay-sdk'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../app/billing.js'
 import {SMTPServer} from 'smtp-server'
+import {Secret,TOTP} from 'otpauth'
+import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+
+test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与审核记录隔离',async t=>{
+ const db=await database('test')
+ const dir=mkdtempSync(join(tmpdir(),'zy-auth-')),file=join(dir,'factor.json')
+ const owner='owner@example.test',secret=new Secret({size:20}).base32
+ writeFileSync(file,JSON.stringify({email:owner,secret}))
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();unlinkSync(file);rmdirSync(dir);await db.close()})
+ const base='http://127.0.0.1:'+server.address().port,origin=base.replace('http:','https:')
+ const env={ORIGIN:origin,NODE_ENV:'production',ADMIN_TOTP_FILE:file,ADMIN_EMAIL:owner,
+   SMTP_URL:'smtp://localhost',MAIL_FROM:'sender@example.test'}
+ assert.throws(()=>site(db,{...env,ADMIN_EMAIL:'other@example.test'}))
+ server.on('request',site(db,env))
+ const hash=s=>createHash('sha256').update(s).digest('hex')
+ const session=async(name,email=owner)=>{
+   await db.run('INSERT INTO sessions VALUES(?,?,UNIX_TIMESTAMP()+86400)',hash(name),email)
+   return '__Host-sid='+name
+ }
+ const first=await session('first'),second=await session('second'),reader=await session('reader','learner@example.test')
+ const request=(cookie,path,data)=>fetch(base+path,{headers:{origin,cookie},redirect:'manual',
+   method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined})
+ const verify=(cookie,code)=>request(cookie,'/admin/verify',{code})
+ const course=await submit(db,'examples/layout')
+ const action={status:'live',reason:'审核通过'}
+ const ref=hash(hash('reader'))
+ for(const cookie of [reader,first]){
+   for(const path of ['/admin/security','/admin/payments/2026-12-19','/admin']){
+     assert.equal((await request(cookie,path)).status,302)
+   }
+   for(const path of ['/review/'+course,'/admin/refund/other','/admin/revoke/'+ref]){
+     assert.equal((await request(cookie,path,action)).status,403)
+   }
+   assert.equal((await request(cookie,'/content/'+course+'/2')).status,404)
+ }
+ const otp=new TOTP({secret})
+ const code=otp.generate()
+ assert.equal((await verify(reader,code)).status,403)
+ const signed=await verify(first,code)
+ assert.equal(signed.status,303)
+ const admin=signed.headers.get('set-cookie').split(';')[0]
+ assert.ok(admin!==first)
+ assert.equal((await request(first,'/mine')).status,302)
+ assert.equal((await request(admin,'/content/'+course+'/2')).status,200)
+ assert.equal((await request(admin,'/review/'+course,action)).status,302)
+ const log=await (await request(admin,'/admin/security')).text()
+ assert.match(log,/课程上架/)
+ assert.match(log,/审核通过/)
+ assert.ok(!log.includes(secret)&&!log.includes(hash('reader')))
+ assert.equal((await request(admin,'/admin/revoke/'+ref,{})).status,303)
+ assert.equal((await request(reader,'/mine')).status,302)
+ assert.equal((await db.get("SELECT COUNT(*) n FROM admin_events WHERE action='revoke'")).n,1)
+ for(let i=0;i<5;i++)assert.equal((await verify(second,code)).headers.get('set-cookie'),null)
+ assert.equal((await db.get('SELECT retry_at>UNIX_TIMESTAMP() AS blocked FROM admin_totp')).blocked,1)
+ assert.equal((await request(second,'/admin')).headers.get('location'),'/admin/verify')
+ await db.run('UPDATE admin_grants SET expires=UNIX_TIMESTAMP()')
+ assert.equal((await request(admin,'/admin')).headers.get('location'),'/admin/verify')
+ assert.equal((await request(admin,'/mine')).status,200)
+ assert.equal((await request(admin,'/review/'+course,{status:'offline',reason:''})).status,403)
+ await request(admin,'/logout',{})
+ assert.equal((await db.get('SELECT COUNT(*) n FROM admin_grants')).n,0)
+})
 
 test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期和退出',async t=>{
  const db=await database('test'),inbox=[]
@@ -71,7 +137,9 @@ test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期�
  const header=signed.headers.get('set-cookie')
  for(const flag of ['__Host-sid=','Path=/','Secure','HttpOnly','SameSite=Lax','Max-Age=86400'])assert.ok(header.includes(flag))
  const cookie=header.split(';')[0]
- assert.equal((await request('/admin',null,cookie)).status,200)
+ assert.equal((await request('/admin',null,cookie)).headers.get('location'),'/admin/verify')
+ assert.match(await (await request('/admin/verify',null,cookie)).text(),/尚未配置管理员验证器/)
+ assert.equal((await request('/admin/verify',{code:'123456'},cookie)).status,403)
  assert.equal((await request('/admin',null,cookie.replace('__Host-sid','sid'))).status,302)
  assert.equal((await request('/logout',{},cookie)).status,302)
  assert.equal((await request('/admin',null,cookie)).status,302)
@@ -288,6 +356,7 @@ test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响�
  assert.equal(await access(course),403)
  assert.equal(await access(other),200)
  assert.equal((await db.get("SELECT COUNT(*) n FROM payment_events WHERE source='refund' AND outcome='success'")).n,4)
+ assert.equal((await db.get("SELECT COUNT(*) n FROM admin_events WHERE action='refund_approve' AND actor='admin@example.com'")).n,4)
 })
 
 test('PAY-05 支付宝单日明细解析、双向漏单、重复、退款复核与安全导出',()=>{

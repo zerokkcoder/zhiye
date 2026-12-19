@@ -3,6 +3,7 @@ import helmet from 'helmet'
 import {rateLimit} from 'express-rate-limit'
 import {randomBytes,createHash} from 'node:crypto'
 import {registerAuth} from './auth.js'
+import {adminFactor,recordAdmin,registerAdmin} from './admin.js'
 import {registerPages} from './pages.js'
 import {registerCheckout} from './checkout.js'
 import {registerRefunds} from './refunds.js'
@@ -51,6 +52,8 @@ export function site(db,env,pay=alipay(env)){
     return handler(req,res)
   })
   const cookie=sandbox?'sandbox_sid':demo?'sid':'__Host-sid'
+  const otp=demo?null:adminFactor(env)
+  const factor=otp?hash(otp.secret.base32):null
   app.use(async (req,res,next)=>{
     res.set('Cache-Control','private, no-store')
     if(req.headers.host!==new URL(origin).host || (req.method==='POST'&&req.headers.origin!==origin))
@@ -58,7 +61,10 @@ export function site(db,env,pay=alipay(env)){
     const sid=(req.headers.cookie||'').split('; ').find(x=>x.startsWith(cookie+'='))?.split('=')[1]
     req.digest=hash(sid||'')
     const email=(await get('SELECT email FROM sessions WHERE digest=? AND expires>UNIX_TIMESTAMP()',req.digest))?.email||''
-    const admin=!!email&&email===(demo?'admin@example.com':env.ADMIN_EMAIL.toLowerCase())
+    const owner=!!email&&email===(demo?'admin@example.com':env.ADMIN_EMAIL.toLowerCase())
+    const admin=owner&&(demo||!!(factor&&await get(
+      'SELECT 1 FROM admin_grants WHERE digest=? AND factor=? AND expires>UNIX_TIMESTAMP()',req.digest,factor)))
+    const needsVerification=owner&&!admin
     const until=email?await expiry(db,email):0
     const owned=!email?new Set():new Set((await all("SELECT slug FROM orders JOIN courses ON courses.id=orders.course WHERE email=? AND state='paid'",email)).map(r=>r.slug))
     const active=until>now()
@@ -66,14 +72,14 @@ export function site(db,env,pay=alipay(env)){
     const visible=c=>!!c&&(admin||c.status==='live'||(c.status==='offline'&&owned.has(c.slug)))
     const present=c=>({...c,owned:owned.has(c.slug),access:access(c)})
     req.services={
-      db,viewer:{email,admin,owned,access,visible,present},
+      db,recordAdmin,viewer:{email,admin,owned,access,visible,present},
       refresh:(id,email,source)=>refreshOrder(db,pay,id,email,source)
     }
     const enabled=sandbox?pay.ready():demo||!!pay
-    Object.assign(res.locals,{email,admin,enabled})
+    Object.assign(res.locals,{email,admin,enabled,needsVerification})
     // Only this explicit page model is serialized to the Vue hydration payload.
     req.view=(page,props={})=>{
-      req.coursePage={page,email,admin,demo,sandbox,active,until,monthly,enabled,
+      req.coursePage={page,email,admin,needsVerification,demo,sandbox,active,until,monthly,enabled,
         canQuery:!!pay?.query,support:env.SUPPORT_EMAIL||env.ADMIN_EMAIL||'demo@example.com',...props}
       return handler(req,res)
     }
@@ -82,10 +88,11 @@ export function site(db,env,pay=alipay(env)){
   const login=(req,res,next)=>res.locals.email?next():res.redirect('/login')
   const staff=(req,res,next)=>{
     if(res.locals.admin)return next()
-    if(req.method==='GET')return res.redirect('/login?admin=1')
+    if(req.method==='GET')return res.redirect(res.locals.needsVerification?'/admin/verify':'/login?admin=1')
     return res.sendStatus(403)
   }
   registerAuth(app,{db,env,demo,cookie,hash,token,limit,now})
+  registerAdmin(app,{db,staff,limit,otp,factor,token,hash,cookie})
   registerPages(app,db,login,staff)
   registerRefunds(app,{db,pay,demo,login,staff,limit})
   registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,login})

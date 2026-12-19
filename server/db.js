@@ -18,7 +18,7 @@ export async function database(mode='production'){
   if(mode!=='production'&&config.host!=='127.0.0.1')throw Error('演示和测试仅连接本机')
   const pool=mysql.createPool({...config,database,connectionLimit:8})
   const prefix=mode==='test'?'t'+randomBytes(6).toString('hex')+'_':mode==='sandbox'?'sandbox_':''
-  const sql=q=>prefix?q.replace(/\b(codes|sessions|courses|lessons|orders|receipts|checkouts|payment_checks|payment_events|refunds)\b/g,prefix+'$1'):q
+  const sql=q=>prefix?q.replace(/\b(codes|sessions|admin_events|admin_grants|admin_totp|courses|lessons|orders|receipts|checkouts|payment_checks|payment_events|refunds)\b/g,prefix+'$1'):q
   try{
     for(const q of readFileSync(new URL('./schema.sql',import.meta.url),'utf8').split(';')){
       if(q.trim()) await pool.query(sql(q))
@@ -42,7 +42,7 @@ export async function database(mode='production'){
     },
     async close(){
       try{
-        if(mode==='test')for(const table of ['refunds','payment_events','payment_checks','checkouts','receipts','orders','lessons','courses','sessions','codes'])
+        if(mode==='test')for(const table of ['refunds','payment_events','payment_checks','checkouts','receipts','orders','lessons','courses','admin_grants','admin_totp','admin_events','sessions','codes'])
           await pool.query('DROP TABLE '+prefix+table)
       }finally{await pool.end()}
     }

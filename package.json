@@ -6,6 +6,7 @@
     "node": ">=24.12"
   },
   "scripts": {
+    "admin:setup": "node --env-file-if-exists=.env server/admin.js",
     "build": "nuxt build",
     "dev": "npm run build && npm run demo",
     "start": "node --env-file-if-exists=.env server/index.js",
@@ -24,6 +25,7 @@
     "mysql2": "^3.27.0",
     "nodemailer": "^10.6.8",
     "nuxt": "^4.5.2",
+    "otpauth": "^9.6.0",
     "qrcode": "^1.5.4",
     "vue": "^3.5.48",
     "vue-router": "^5.7.6"
