@@ -1,0 +1,49 @@
+# Node.js dependencies and runtime logs
+node_modules/
+*.log
+
+# Local environment and payment credentials
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+!*.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+app-private.txt
+app-public.txt
+alipay-public.txt
+
+# Private course sources, database files and payment QR codes
+data/
+private/
+backups/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.sql.gz
+*.sql.zip
+*.dump
+/dump*.sql
+/backup*.sql
+/zhiye*.sql
+
+# Local test output
+test-results/
+playwright-report/
+coverage/
+
+# Editor and OS files
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini

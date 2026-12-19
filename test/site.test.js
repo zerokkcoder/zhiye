@@ -1,0 +1,160 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {database} from '../db.js'
+import {site} from '../server.js'
+import {submit} from '../import.js'
+import {notify,expiry,sandboxPay} from '../payment.js'
+import {once} from 'node:events'
+import {createServer} from 'node:http'
+import {generateKeyPairSync,sign} from 'node:crypto'
+import {AlipaySdk} from 'alipay-sdk'
+
+test('沙箱回调验签、来源隔离、重复投递和首次入账',async t=>{
+ const db=await database('test')
+ const url='https://example.com/alipay/notify'
+ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048})
+ const sdk=new AlipaySdk({appId:'1234567890123456',keyType:'PKCS8',
+   privateKey:privateKey.export({format:'pem',type:'pkcs8'}),
+   alipayPublicKey:publicKey.export({format:'pem',type:'spki'})})
+ const pay=sandboxPay(()=>sdk,url)
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ const origin='http://127.0.0.1:'+server.address().port
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
+ t.after(async()=>{server.close();await db.close()})
+ await db.run("INSERT INTO orders(id,email,amount,created) VALUES('cb','student@example.com',1900,UNIX_TIMESTAMP())")
+ const body={app_id:sdk.config.appId,seller_id:'seller',trade_status:'TRADE_SUCCESS',trade_no:'trade1',
+   out_trade_no:'cb',total_amount:'19.00',subject:'点餐 + 练习'}
+ function signed(fields){
+   const content=Object.keys(fields).sort().map(k=>k+'='+fields[k]).join('&')
+   return {...fields,sign_type:'RSA2',sign:sign('RSA-SHA256',Buffer.from(content),privateKey).toString('base64')}
+ }
+ const headers={'x-forwarded-host':'example.com'}
+ const send=data=>fetch(origin+'/alipay/notify',{method:'POST',headers,body:new URLSearchParams(data)})
+ assert.equal((await fetch(origin+'/login',{headers})).status,403)
+ assert.equal((await send(body)).status,400)
+ assert.equal((await send(signed({...body,app_id:'wrong'}))).status,400)
+ assert.equal((await send(signed({...body,total_amount:'1.00'}))).status,400)
+ assert.equal((await send({...signed(body),subject:'修改'})).status,400)
+ assert.equal((await db.get('SELECT COUNT(*) n FROM receipts')).n,0)
+ for(let i=0;i<2;i++)assert.equal(await (await send(signed(body))).text(),'success')
+ assert.deepEqual({...await db.get('SELECT deliveries,first_credit FROM receipts')},{deliveries:2,first_credit:1})
+ assert.equal((await db.get('SELECT state FROM orders')).state,'paid')
+})
+
+test('沙箱下单及主动查单，拒绝模拟付款、订单错配和金额错配',async t=>{
+ const db=await database('test')
+ const id=await submit(db,'examples/layout')
+ await db.run("UPDATE courses SET status='live' WHERE id=?",id)
+ let result
+ const pay=sandboxPay(()=>({async exec(method,params,options){
+   assert.equal(options.validateSign,true)
+   assert.equal(params.notifyUrl,undefined)
+   if(method==='alipay.trade.precreate'){
+     assert.equal(params.bizContent.product_code,'FACE_TO_FACE_PAYMENT')
+     assert.equal(params.bizContent.total_amount,'39.00')
+     return {code:'10000',outTradeNo:params.bizContent.out_trade_no,qrCode:'https://example.org/test'}
+   }
+   assert.equal(method,'alipay.trade.query')
+   return result
+ }}))
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ const origin='http://127.0.0.1:'+server.address().port
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
+ t.after(async()=>{server.close();await db.close()})
+ let cookie=''
+ const post=(path,data={})=>fetch(origin+path,{method:'POST',redirect:'manual',
+   headers:{origin,cookie,accept:'application/json'},body:new URLSearchParams(data)})
+ const login=await post('/login',{email:'student@example.com'})
+ cookie=login.headers.get('set-cookie').split(';')[0]
+ const checkout=await post('/buy/'+id)
+ assert.match(await checkout.text(),/data-sandbox="true"/)
+ const order=await db.get('SELECT * FROM orders')
+ assert.equal((await post('/simulate/'+order.id)).status,404)
+ const refresh=async()=> (await (await post('/refresh/'+order.id)).json()).state
+ result={code:'20000',subCode:'aop.ACQ.SYSTEM_ERROR'}
+ assert.equal((await (await post('/refresh/'+order.id)).json()).gateway,'error')
+ assert.equal((await post('/buy/'+id,{channel:'page'})).status,400)
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,1)
+ result={code:'10000',tradeNo:'test001',outTradeNo:'wrong',tradeStatus:'TRADE_SUCCESS',totalAmount:'39.00'}
+ assert.equal(await refresh(),'pending')
+ result.outTradeNo=order.id
+ result.totalAmount='0.01'
+ assert.equal(await refresh(),'pending')
+ result.totalAmount='39.00'
+ result.tradeStatus='WAIT_BUYER_PAY'
+ assert.equal((await (await post('/refresh/'+order.id)).json()).gateway,'waiting')
+ assert.equal(await refresh(),'pending')
+ result.tradeStatus='TRADE_SUCCESS'
+ assert.equal(await refresh(),'paid')
+ assert.equal(await refresh(),'paid')
+ assert.equal((await fetch(origin+'/content/'+id+'/2',{headers:{cookie}})).status,200)
+})
+
+test('审核、隔离、购买、下架、续费',async t=>{
+ const db=await database('test')
+ const id=await submit(db,'examples/layout')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ const origin='http://127.0.0.1:'+server.address().port
+ server.on('request',site(db,{DEMO:'1',ORIGIN:origin}))
+ t.after(async()=>{server.close();await db.close()})
+ let cookie=''
+ async function request(url,status=200,data){
+  const r=await fetch(origin+url,{method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined,
+    headers:{origin,cookie},redirect:'manual'})
+  const str=await r.text()
+  assert.equal(r.status,status,url+' '+str.slice(0,100))
+  if(r.headers.has('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0]
+  return str
+ }
+ await request('/content/1/1',404)
+ await request('/admin',403)
+ await request('/login',302,{email:'admin@example.com'})
+ await request('/admin')
+ await request('/content/1/2')
+ await request('/review/'+id,302,{status:'live',reason:''})
+ await request('/logout',302,{})
+ await request('/')
+ await request('/course/1')
+ await request('/course/1/1')
+ assert.match(await request('/content/1/1'),/querySelectorAll/)
+ await request('/content/1/2',403)
+ await request('/course/1/2',403)
+ await request('/login',302,{email:'student@example.com'})
+ await request('/review/1',403,{status:'offline',reason:''})
+ await request('/buy/1',200,{amount:'1'})
+ const order=await db.get('SELECT * FROM orders')
+ assert.equal(order.amount,3900)
+ await request('/content/1/2',403)
+ await request('/simulate/'+order.id,302,{})
+ await request('/mine')
+ await request('/content/1/2')
+ await db.run("UPDATE courses SET status='offline'")
+ await request('/content/1/2')
+ await request('/buy/1',409,{})
+ await request('/buy/month',200,{})
+ const month=await db.get('SELECT * FROM orders WHERE course IS NULL')
+ await request('/simulate/'+month.id,302,{})
+ assert.ok(await expiry(db,month.email)>Date.now()/1000)
+})
+test('支付宝验签失败、金额不符、重放、退款关闭、月卡叠加',async()=>{
+ const db=await database('test')
+ for(const id of ['1','2'])await db.run("INSERT INTO orders(id,email,amount,created) VALUES(?,'a',4900,UNIX_TIMESTAMP())",id)
+ const body={trade_status:'TRADE_SUCCESS',trade_no:'ali1',total_amount:'49.00',out_trade_no:'1'}
+ const pay={verify:()=>true}
+ assert.equal(await notify(db,{verify:()=>false},body),false)
+ assert.equal(await notify(db,pay,{...body,total_amount:'0.01'}),false)
+ assert.equal(await expiry(db,'a'),0)
+ assert.ok(await notify(db,pay,body))
+ const first=await expiry(db,'a')
+ assert.ok(await notify(db,pay,body))
+ assert.equal(await expiry(db,'a'),first)
+ assert.ok(await notify(db,pay,{...body,trade_no:'ali2',out_trade_no:'2'}))
+ assert.equal(await expiry(db,'a'),first+2592000)
+ await notify(db,pay,{...body,trade_status:'TRADE_CLOSED'})
+ await notify(db,pay,body)
+ assert.equal((await db.get("SELECT state FROM orders WHERE id='1'")).state,'closed')
+ await db.close()
+})

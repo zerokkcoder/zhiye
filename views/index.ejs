@@ -1,0 +1,77 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title><%= typeof c==='object'?c.title+' · ':'' %>知页 · 互动课程</title>
+<link rel="stylesheet" href="/static/site.css"><script defer src="/static/site.js"></script>
+<body><header><nav><a href="/" class="brand"><i></i>知页</a>
+<a href="/" class="<%=page==='home'?'current':''%>">课程广场</a><a href="/mine">我的学习</a>
+<% if(admin){ %><a href="/admin">管理后台</a><% } %>
+<span class="fill"></span>
+<% if(email){ %><small class="identity"><%=admin?'管理员':email%></small><form method="post" action="/logout"><button class="plain">退出</button></form>
+<% }else{ %><a class="btn dark" href="/login">登录 ↗</a><% } %></nav></header>
+<main>
+<% if(sandbox){ %><div class="row"><strong>支付宝沙箱 · 仅限沙箱买家使用虚拟余额</strong>
+<% if(!enabled){ %><span>请填写 private/sandbox/config.env 中的 APP_ID 和 ALIPAY_PUBLIC_KEY，保存后刷新。</span>
+<% }else{ %><span>本地密钥格式检查通过 · 下单时连接沙箱</span><% } %></div><% } %>
+<% const buy=(item,label)=>{ if(!email){ %><a href="/login" class="btn"><%=label%></a>
+<% }else{ %><form method="post" action="/buy/<%=item%>"><button <%=enabled?'':'disabled'%>><%=enabled?label:'暂未开放购买'%></button>
+</form><% }} %>
+<% if(page==='home'){ %>
+<section class="hero"><div><b class="eyebrow">ZHIYE &nbsp; / &nbsp; 互动学习</b>
+<h1>学一点，<em>练一点。</em></h1><p>从第一节免费体验开始，在每次动手练习中掌握新技能。</p></div>
+<aside><strong>全站月卡</strong><span><%=money(monthly)%> / 30 天</span>
+<p>畅学全部在架课程 · 到期不扣款</p>
+<% buy('month',active?'再续 30 天 →':'开通月卡 →') %></aside></section>
+<div class="bar"><h2>全部课程 <sup><%=courses.length%></sup></h2><input type="search" aria-label="搜索课程" placeholder="搜索课程或主题"></div>
+<div class="filters"><% for(const cat of ['全部',...new Set(courses.map(c=>c.category))]){ %><button class="filter" aria-pressed="<%=cat==='全部'%>"><%=cat%></button><% } %></div>
+<% } %>
+<% if(page==='mine'){ %><h1>我的学习</h1><p><%=active?'月卡有效至 '+date(until):'单课买断后可长期学习。'%></p><% } %>
+<% if(['mine','home'].includes(page)){ %>
+<div class="cards"><% for(const course of courses){ %>
+<a href="/course/<%=course.id%>" class="card" data-cat="<%=course.category%>">
+<img src="/static/<%=course.art%>.svg" alt="">
+<article><small><%=course.category%>　/　<%=owned.has(course.slug)?'已买断':active?'月卡可学':'首节免费'%></small>
+<h3><%=course.title%></h3><p><%=course.intro%></p>
+<div class="bar"><strong><%=money(course.price)%></strong><b>查看课程 ↗</b></div></article></a><% } %></div>
+<p id="empty" <%=courses.length?'hidden':''%>><%=page==='mine'?'还没有课程，去课程广场免费试学吧。':'暂无匹配课程'%></p>
+<% } %>
+<% if(page==='login'){ %><section class="panel"><h2>登录知页</h2>
+<% if(demo){ %><p><%=sandbox?'选择学员体验后，用支付宝沙箱客户端扫码。':'本机演示，所有订单均为模拟。'%></p>
+<form action="/login" method="post"><button name="email" value="student@example.com">学员体验</button> <button class="dark" name="email" value="admin@example.com">管理员体验</button></form>
+<% }else if(address){ %><p>已发送至 <%=address%></p><form action="/verify" method="post">
+<input type="hidden" name="email" value="<%=address%>"><input required name="code" inputmode="numeric" placeholder="六位验证码" autocomplete="one-time-code"><button>确认登录</button></form>
+<% }else{ %><form action="/login" method="post"><input required type="email" name="email" placeholder="你的邮箱地址"><button>获取验证码</button></form><% } %>
+<p>继续即表示同意<a href="/terms">服务条款与隐私说明</a></p></section><% } %>
+<% if(page==='detail'){ %><a href="/">← 课程广场</a>
+<h2><%=c.title%></h2><p><%=c.intro%></p>
+<div class="study"><section class="list">
+<% if(!owned.has(c.slug)&&c.status==='live'){ buy(c.id,money(c.price)+' 买断课程') } %>
+<h3>课程目录</h3>
+<% for(const l of lessons){ %>
+<% if(l.num===1||access(c)){ %><a class="<%=l.num===num?'current':''%>" href="/course/<%=c.id%>/<%=l.num%>"><%=l.num%>. <%=l.title%> <%=l.num===1?' · 免费':''%></a>
+<% }else{ %><p><%=l.num%>. <%=l.title%> · 付费</p><% }} %>
+</section>
+<% if(num){ %><iframe title="互动课件" sandbox="allow-scripts" src="/content/<%=c.id%>/<%=num%>"></iframe>
+<% }else{ %><section><img src="/static/<%=c.art%>.svg" alt=""><p><a class="btn" href="/course/<%=c.id%>/1">开始第一课 →</a></p></section><% } %>
+</div><% } %>
+<% if(page==='admin'){ const labels={pending:'待审核',live:'已上架',offline:'已下架',rejected:'已退回'} %>
+<h2>课程审核</h2><p>点击标题预览全部课时。同一课程的新版本通过后会替换旧版。</p>
+<% for(const row of courses){ %><div class="row"><div><small>#<%=row.id%>　<%=labels[row.status]%> · <%=money(row.price)%></small>
+<h3><a href="/course/<%=row.id%>"><%=row.title%> ↗</a></h3><%=row.reason%> <small><%=row.reviewer%></small></div>
+<% if(row.status!=='rejected'){ %><form action="/review/<%=row.id%>" method="post"><input name="reason" maxlength="300" placeholder="审核意见（退回必填）">
+<% if(row.status==='live'){ %><button name="status" value="offline" class="dark">下架</button>
+<% }else{ %><button name="status" value="rejected" class="dark">退回</button> <button name="status" value="live">审核上架</button><% } %></form><% } %></div><% } %>
+<% } %>
+<% if(['admin','mine'].includes(page)){ %><h2>订单记录</h2>
+<% for(const o of orders){ %><div class="row"><div><strong><%=o.title||'全站月卡'%></strong>　<%=money(o.amount)%>
+<p><%=o.id%> · <%=date(o.created)%> <%=admin?o.email:''%></p></div><%=({paid:'已付款',pending:'未确认付款',closed:'已关闭'})[o.state]%>
+<% if(sandbox&&o.email===email&&o.state==='pending'){ %><form method="post" action="/refresh/<%=o.id%>"><button>重新查单</button></form><% } %></div><% }} %>
+<% if(page==='checkout'){ %><section class="panel"><h2><%=title%>　<%=money(amount)%></h2>
+<small>订单号 <%=id%></small>
+<% if(qr){ %><p>支付宝当面付 · 请在 15 分钟内使用<%=sandbox?'支付宝沙箱客户端（沙箱买家）':'支付宝'%>扫码。付款确认后自动跳转。</p><img width="240" data-sandbox="<%=sandbox%>" data-order="<%=id%>" src="<%=qr%>" alt="支付宝付款码">
+<% }else{ %><p>仅本机演示，不会真实扣款。</p><form method="post" action="/simulate/<%=id%>"><button>模拟支付成功</button></form><% } %>
+<% if(sandbox){ %><p id="gateway" role="status">正在查询支付宝沙箱…</p><% } %>
+<p><a href="/mine">查看订单</a></p></section><% } %>
+<% if(page==='terms'){ %><section class="panel"><h2>服务条款与隐私说明</h2>
+<p>单课买断后可长期访问该课程，下架后仍可从「我的学习」进入。月卡自付款确认起生效，续费在现有期限上增加 30 天，仅含在架课程，不自动续费。</p>
+<p>课件仅供本人学习。支付异常、退款申请、账号注销或数据更正请联系 <%=support%>，并提供订单号。退款按适用法律及订单履行情况处理。</p>
+<p>我们使用邮箱发送登录验证码，以会话 Cookie 维持一天登录状态，并保存订单号、交易号、金额与购买记录以提供课程和处理售后。邮件服务商负责投递验证码，支付宝处理付款。请勿向客服提供验证码或支付密码。</p></section><% } %>
+</main><footer>知页　<%=sandbox?'支付宝沙箱':demo?'本机演示 · 模拟支付':''%> <a href="/terms">服务条款与隐私说明</a>　<%=support%></footer></body></html>

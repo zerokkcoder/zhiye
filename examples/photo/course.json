@@ -1,0 +1,18 @@
+{
+  "slug": "photo",
+  "title": "摄影曝光第一课",
+  "category": "视觉创作",
+  "intro": "用快门凝固运动，用光圈控制进光量。两道场景题帮你熟悉相机。",
+  "priceFen": 2900,
+  "art": 2,
+  "lessons": [
+    {
+      "title": "凝固飞溅的水花",
+      "file": "0001-practice.html"
+    },
+    {
+      "title": "光圈与进光量",
+      "file": "0002-practice.html"
+    }
+  ]
+}

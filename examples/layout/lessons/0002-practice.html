@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>用 Grid 等分三栏</title>
+<link rel="stylesheet" href="../assets/base.css">
+<body><small>CSS 布局入门　/　02</small><h1>用 Grid 等分三栏</h1><p>grid-template-columns 定义列轨道。fr 用来分配剩余空间，repeat 可以重复同一段定义。</p><strong>空网格宽 960px，三列 repeat(3, 1fr)，列间距 30px。每列宽多少？</strong>
+<button data-correct="false">320 px</button>
+<button data-correct="true">300 px</button>
+<output aria-live="polite"></output><template>先扣除两个 30px 间距，再把 900px 分成三份。换成四列再计算一次。</template><a href="https://developer.mozilla.org/zh-CN/docs/Web/CSS/grid-template-columns">延伸阅读（请复制链接在新标签中打开）</a>
+<script src="../assets/check.js"></script></body></html>

@@ -1,0 +1,18 @@
+{
+  "slug": "english",
+  "title": "用英语完成一次点餐",
+  "category": "语言学习",
+  "intro": "从礼貌地点一杯咖啡，到确认外带，练习两句出行时用得上的英语。",
+  "priceFen": 1900,
+  "art": 3,
+  "lessons": [
+    {
+      "title": "说出你的选择",
+      "file": "0001-practice.html"
+    },
+    {
+      "title": "堂食还是外带",
+      "file": "0002-practice.html"
+    }
+  ]
+}

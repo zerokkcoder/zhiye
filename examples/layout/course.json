@@ -1,0 +1,18 @@
+{
+  "slug": "layout",
+  "title": "CSS 布局入门",
+  "category": "编程开发",
+  "intro": "从卡片对齐到自适应分栏，学会为课程列表选择合适的布局。",
+  "priceFen": 3900,
+  "art": 1,
+  "lessons": [
+    {
+      "title": "用 Flex 居中按钮",
+      "file": "0001-practice.html"
+    },
+    {
+      "title": "用 Grid 等分三栏",
+      "file": "0002-practice.html"
+    }
+  ]
+}

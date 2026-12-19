@@ -1,0 +1,1 @@
+for(const b of document.querySelectorAll('button'))b.onclick=()=>{document.querySelector('output').textContent=b.dataset.correct==='true'?'答对了！'+document.querySelector('template').content.textContent:'再试一次，留意题目中的条件。'}
