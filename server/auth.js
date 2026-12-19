@@ -47,7 +47,7 @@ export function registerAuth(app,{db,env,demo,cookie,hash,token,limit,now}){
     do{code=String(randomInt(100000,1000000))}while(hash(code)===previous?.digest)
     await run('REPLACE INTO codes VALUES(?,?,?,0)',email,hash(code),now()+600)
     try{
-      await mail.sendMail({from:env.MAIL_FROM,to:email,subject:'知页登录验证码',text:'验证码为 '+code+'，10 分钟内有效，请勿转发。'})
+      await mail.sendMail({from:env.MAIL_FROM,to:email,subject:'拾页登录验证码',text:'验证码为 '+code+'，10 分钟内有效，请勿转发。'})
     }catch{
       await run('DELETE FROM codes WHERE email=? AND digest=?',email,hash(code))
       return res.status(503).send('验证码发送失败，请稍后重新获取。')

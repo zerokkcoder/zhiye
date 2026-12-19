@@ -42,6 +42,8 @@ try{
  track(p)
  p.on('response',r=>{if(r.status()>=400)console.error(r.url(),r.status())})
  await p.goto(ORIGIN)
+ assert.equal(await p.locator('.brand').innerText(),'拾页')
+ assert.match(await p.title(),/拾页/)
  await p.locator('.filter').first().waitFor()
  await p.waitForFunction(()=>!!document.querySelector('#__nuxt')?.__vue_app__)
  await p.screenshot({path:'data/home.png'})

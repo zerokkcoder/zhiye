@@ -1,12 +1,12 @@
 <script setup>
 const site = useSite()
 if (!site.value) throw createError({statusCode:404, statusMessage:'Not Found'})
-useHead({title:site.value.course ? site.value.course.title+' · 知页' : '知页 · 互动课程'})
+useHead({title:site.value.course ? site.value.course.title+' · 拾页' : '拾页 · 互动课程'})
 </script>
 
 <template>
   <header><nav>
-    <a href="/" class="brand"><i></i>知页</a>
+    <a href="/" class="brand"><i></i>拾页</a>
     <a href="/" :class="{current:site.page==='home'}">课程广场</a>
     <a href="/mine">我的学习</a>
     <a v-if="site.admin||site.needsVerification" href="/admin">管理后台</a>
@@ -46,7 +46,7 @@ useHead({title:site.value.course ? site.value.course.title+' · 知页' : '知�
     <BillingPanel v-if="site.page==='admin'" />
     <OrderHistory v-if="site.orders" />
   </main>
-  <footer>知页　{{ site.sandbox?'支付宝沙箱':site.demo?'本机演示 · 模拟支付':'' }}
+  <footer>拾页　{{ site.sandbox?'支付宝沙箱':site.demo?'本机演示 · 模拟支付':'' }}
     <a href="/terms">服务条款与隐私说明</a>　{{ site.support }}
   </footer>
 </template>

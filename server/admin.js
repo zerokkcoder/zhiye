@@ -4,7 +4,7 @@ import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import {dirname} from 'node:path'
 
 function authenticator(email,secret){
-  return new TOTP({issuer:'知页',label:email,secret,algorithm:'SHA1',digits:6,period:30})
+  return new TOTP({issuer:'拾页',label:email,secret,algorithm:'SHA1',digits:6,period:30})
 }
 
 export function adminFactor(env){

@@ -11,7 +11,7 @@ const filtered = computed(()=>site.value.courses.filter(c=>
 <template>
   <template v-if="home">
     <section class="hero">
-      <div><b class="eyebrow">ZHIYE &nbsp; / &nbsp; 互动学习</b>
+      <div><b class="eyebrow">SHIYE &nbsp; / &nbsp; 互动学习</b>
         <h1>学一点，<em>练一点。</em></h1><p>从第一节免费体验开始，在每次动手练习中掌握新技能。</p>
       </div>
       <aside><strong>全站月卡</strong><span>{{ money(site.monthly) }} / 30 天</span>

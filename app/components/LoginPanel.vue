@@ -2,7 +2,7 @@
 const site = useSite()
 </script>
 <template>
-  <section class="panel"><h2>{{ site.adminLogin?'管理员登录':'登录知页' }}</h2>
+  <section class="panel"><h2>{{ site.adminLogin?'管理员登录':'登录拾页' }}</h2>
     <p v-if="site.adminLogin && site.email && !site.admin">当前账号没有管理权限，请切换到管理员账号。<a href="/mine">返回我的学习</a></p>
     <template v-if="site.demo">
       <p v-if="!site.adminLogin">{{ site.sandbox?'选择学员体验后，用支付宝沙箱客户端扫码。':'本机演示，所有订单均为模拟。' }}</p>
