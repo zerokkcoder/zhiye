@@ -63,12 +63,12 @@
 <% if(['admin','mine'].includes(page)){ %><h2>订单记录</h2>
 <% for(const o of orders){ %><div class="row"><div><strong><%=o.title||'全站月卡'%></strong>　<%=money(o.amount)%>
 <p><%=o.id%> · <%=date(o.created)%> <%=admin?o.email:''%></p></div><%=({paid:'已付款',pending:'未确认付款',closed:'已关闭'})[o.state]%>
-<% if(sandbox&&o.email===email&&o.state==='pending'){ %><form method="post" action="/refresh/<%=o.id%>"><button>重新查单</button></form><% } %></div><% }} %>
+<% if(canQuery&&o.email===email&&o.state==='pending'){ %><form method="post" action="/refresh/<%=o.id%>"><button>重新查单</button></form><% } %></div><% }} %>
 <% if(page==='checkout'){ %><section class="panel"><h2><%=title%>　<%=money(amount)%></h2>
 <small>订单号 <%=id%></small>
 <% if(qr){ %><p>支付宝当面付 · 请在 15 分钟内使用<%=sandbox?'支付宝沙箱客户端（沙箱买家）':'支付宝'%>扫码。付款确认后自动跳转。</p><img width="240" data-sandbox="<%=sandbox%>" data-order="<%=id%>" src="<%=qr%>" alt="支付宝付款码">
 <% }else{ %><p>仅本机演示，不会真实扣款。</p><form method="post" action="/simulate/<%=id%>"><button>模拟支付成功</button></form><% } %>
-<% if(sandbox){ %><p id="gateway" role="status">正在查询支付宝沙箱…</p><% } %>
+<% if(canQuery){ %><p id="gateway" role="status">正在等待支付宝确认…</p><% } %>
 <p><a href="/mine">查看订单</a></p></section><% } %>
 <% if(page==='terms'){ %><section class="panel"><h2>服务条款与隐私说明</h2>
 <p>单课买断后可长期访问该课程，下架后仍可从「我的学习」进入。月卡自付款确认起生效，续费在现有期限上增加 30 天，仅含在架课程，不自动续费。</p>

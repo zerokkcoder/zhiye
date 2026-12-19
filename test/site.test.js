@@ -6,8 +6,52 @@ import {submit} from '../import.js'
 import {notify,expiry,sandboxPay} from '../payment.js'
 import {once} from 'node:events'
 import {createServer} from 'node:http'
-import {generateKeyPairSync,sign} from 'node:crypto'
+import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {AlipaySdk} from 'alipay-sdk'
+
+test('正式站漏通知时仅本人能查单，异常不入账，晚到回调不重复开通',async t=>{
+ const db=await database('test')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const base='http://127.0.0.1:'+server.address().port
+ const origin=base.replace('http:','https:')
+ const user='buyer@example.com'
+ const env={ORIGIN:origin,ADMIN_EMAIL:'admin@example.com',MAIL_FROM:'test@example.com',SMTP_URL:'smtp://localhost'}
+ const body={out_trade_no:'mine',trade_no:'tx1',trade_status:'TRADE_SUCCESS',total_amount:'49.00'}
+ let requests=0
+ const pay={verify:()=>true,async query(id){
+   requests++
+   assert.equal(id,'mine')
+   if(requests===1)throw Error('网关响应验签异常')
+   return {...body}
+ }}
+ server.on('request',site(db,env,pay))
+ await db.run('INSERT INTO sessions VALUES(?,?,UNIX_TIMESTAMP()+300)',createHash('sha256').update('abc').digest('hex'),user)
+ for(const [id,email] of [['mine',user],['other','someone@example.com']])
+   await db.run('INSERT INTO orders(id,email,amount,created) VALUES(?,?,4900,UNIX_TIMESTAMP())',id,email)
+ const headers={cookie:'__Host-sid=abc',origin,accept:'application/json'}
+ const check=id=>fetch(base+'/refresh/'+id,{method:'POST',headers,redirect:'manual'})
+ assert.match(await (await fetch(base+'/mine',{headers})).text(),/action="\/refresh\/mine"/)
+ assert.equal((await check('other')).status,404)
+ assert.equal(requests,0)
+ assert.deepEqual(await (await check('mine')).json(),{state:'pending',gateway:'error'})
+ body.total_amount='0.01'
+ assert.equal((await (await check('mine')).json()).state,'pending')
+ body.total_amount='49.00'
+ body.out_trade_no='other'
+ assert.equal((await (await check('mine')).json()).state,'pending')
+ body.out_trade_no='mine'
+ assert.equal(await expiry(db,user),0)
+ assert.equal((await (await check('mine')).json()).state,'paid')
+ const until=await expiry(db,user)
+ assert.ok(until>Date.now()/1000)
+ assert.equal((await (await check('mine')).json()).state,'paid')
+ assert.equal(requests,4)
+ assert.ok(await notify(db,pay,body))
+ assert.equal(await expiry(db,user),until)
+ assert.equal((await db.get("SELECT state FROM orders WHERE id='other'")).state,'pending')
+})
 
 test('沙箱回调验签、来源隔离、重复投递和首次入账',async t=>{
  const db=await database('test')

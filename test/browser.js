@@ -14,7 +14,7 @@ const ORIGIN='http://127.0.0.1:3257'
 const server=site(db,{DEMO:'1',ORIGIN}).listen(3257,'127.0.0.1')
 let browser
 try{
- browser=await chromium.launch({channel:'chrome',headless:true})
+ browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu']})
  const p=await browser.newPage({viewport:{width:1340,height:920}})
  p.setDefaultTimeout(5000)
  p.on('pageerror',console.error)
@@ -44,5 +44,21 @@ try{
  await p.getByText(/开通月卡/).click()
  await p.getByText('模拟支付成功').click()
  await p.getByText(/月卡有效至/).waitFor()
+ // Use the real checkout script with a local fixture, never the merchant gateway.
+ const checkout=await browser.newPage()
+ await checkout.route(ORIGIN+'/test-checkout',route=>route.fulfill({
+   contentType:'text/html',
+   body:'<img data-order="sample" data-sandbox="false"><p id="gateway"></p><script src="/static/site.js"></script>'
+ }))
+ const requests=[]
+ await checkout.route(ORIGIN+'/**/sample',route=>{
+   requests.push(route.request().method())
+   return route.fulfill({json:{state:'pending',gateway:'waiting'}})
+ })
+ await checkout.goto(ORIGIN+'/test-checkout')
+ await checkout.getByText(/等待买家付款/).waitFor({timeout:23000})
+ assert.equal(requests[0],'GET')
+ assert.equal(requests.at(-1),'POST')
+ assert.ok(requests.slice(0,-1).every(method=>method==='GET'))
  console.log('browser ok')
 }finally{await browser?.close();server.close();await db.close()}

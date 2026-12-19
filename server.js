@@ -5,7 +5,7 @@ import {randomBytes,randomInt,createHash} from 'node:crypto'
 import nodemailer from 'nodemailer'
 import QRCode from 'qrcode'
 import {database} from './db.js'
-import {alipay,notify,expiry,refreshSandbox} from './payment.js'
+import {alipay,notify,expiry,refreshOrder} from './payment.js'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const token=()=>randomBytes(24).toString('hex')
@@ -58,7 +58,7 @@ export function site(db,env,pay=alipay(env)){
     const active=until>now()
     const access=c=>admin||owned.has(c.slug)||(active&&c.status==='live')
     const view=(page,props={})=>res.render('index',{page,...props})
-    Object.assign(res.locals,{email,admin,demo,sandbox,active,access,until,monthly,owned,enabled:sandbox?pay.ready():demo||!!pay,
+    Object.assign(res.locals,{email,admin,demo,sandbox,active,access,until,monthly,owned,canQuery:!!pay?.query,enabled:sandbox?pay.ready():demo||!!pay,
       support:env.SUPPORT_EMAIL||env.ADMIN_EMAIL||'demo@example.com',money:f=>'¥'+Number((f/100).toFixed(2)),
       date:t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})})
     req.view=view
@@ -174,13 +174,16 @@ export function site(db,env,pay=alipay(env)){
     await run("UPDATE orders SET state='paid',paid=UNIX_TIMESTAMP() WHERE id=? AND email=? AND state='pending'",req.params.id,res.locals.email)
     res.redirect('/mine')
   })
-  if(sandbox)app.post('/refresh/:id',login,limit(160),async(req,res)=>{
+  if(pay?.query)app.post('/refresh/:id',login,limit(sandbox?160:45,{keyGenerator:(_,res)=>res.locals.email}),async(req,res)=>{
     let gateway
-    try{gateway=await refreshSandbox(db,pay,req.params.id,res.locals.email)}
+    try{gateway=await refreshOrder(db,pay,req.params.id,res.locals.email)}
     catch{gateway='error'}
+    if(gateway==='missing')return res.sendStatus(404)
+    const order=await get('SELECT state FROM orders WHERE id=? AND email=?',req.params.id,res.locals.email)
+    if(!order)return res.sendStatus(404)
     if(req.headers.accept==='application/json')
-      return res.json({...await get('SELECT state FROM orders WHERE id=? AND email=?',req.params.id,res.locals.email),gateway})
-    if(gateway==='error')return res.status(502).send('支付宝沙箱查单失败，请稍后重试，勿重复付款。')
+      return res.json({...order,gateway})
+    if(order.state==='pending'&&gateway==='error')return res.status(502).send('支付宝查单失败，请稍后重试，勿重复付款。')
     res.redirect('/mine')
   })
   app.get('/status/:id',login,async (req,res)=>res.json(await get('SELECT state FROM orders WHERE id=? AND email=?',req.params.id,res.locals.email)||{}))

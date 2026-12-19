@@ -18,17 +18,20 @@ const qr=document.querySelector('[data-order]')
 if(qr){
   const sandbox=qr.dataset.sandbox==='true'
   const status=document.querySelector('#gateway')
-  const messages={waiting:'已查到交易，等待买家付款。',not_found:'沙箱暂未查到交易。如已付款，请勿重复支付。',error:'沙箱查单失败，正在重试。请勿重复支付。'}
+  const messages={waiting:'已查到交易，等待买家付款。',not_found:'暂未查到交易。如已付款，请勿重复支付。',error:'查单失败，正在重试。请勿重复支付。'}
+  let nextQuery=Date.now()+15000
   const end=Date.now()+900000
   async function poll(){
     try{
-      const r=sandbox?await fetch('/refresh/'+qr.dataset.order,{method:'POST',headers:{Accept:'application/json'}}):
+      const query=sandbox||Date.now()>=nextQuery
+      if(query)nextQuery=Date.now()+30000
+      const r=query?await fetch('/refresh/'+qr.dataset.order,{method:'POST',headers:{Accept:'application/json'}}):
         await fetch('/status/'+qr.dataset.order)
       if(r.redirected)return location.replace('/mine')
       if(!r.ok)throw Error('查单失败')
       const order=await r.json()
       if(order.state!=='pending')return location.replace('/mine')
-      if(status)status.textContent=messages[order.gateway]||'正在确认交易状态…'
+      if(status&&query)status.textContent=messages[order.gateway]||'正在确认交易状态…'
     }catch{if(status)status.textContent=messages.error}
     if(Date.now()<end)setTimeout(poll,sandbox?5000:3000)
     else location.replace('/mine')

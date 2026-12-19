@@ -29,13 +29,15 @@ export function sandboxPay(client=sandboxClient,notifyUrl){
       const sdk=client()
       return body.app_id===sdk.config.appId && sdk.checkNotifySignV2(body)
     },
-    async query(id){
-      const r=await client().exec('alipay.trade.query',{bizContent:{out_trade_no:id}},{validateSign:true})
-      if(r.subCode==='ACQ.TRADE_NOT_EXIST')return {gateway:'not_found'}
-      if(r.code!=='10000'||r.outTradeNo!==id||!r.tradeNo)return {gateway:'error'}
-      return {out_trade_no:id,trade_no:r.tradeNo,total_amount:r.totalAmount,trade_status:r.tradeStatus}
-    }
+    query:id=>queryTrade(client(),id)
   }
+}
+
+async function queryTrade(sdk,id){
+  const r=await sdk.exec('alipay.trade.query',{bizContent:{out_trade_no:id}},{validateSign:true})
+  if(r.subCode==='ACQ.TRADE_NOT_EXIST')return {gateway:'not_found'}
+  if(r.code!=='10000'||r.outTradeNo!==id||!r.tradeNo)return {gateway:'error'}
+  return {out_trade_no:id,trade_no:r.tradeNo,total_amount:r.totalAmount,trade_status:r.tradeStatus}
 }
 
 async function precreate(sdk,id,amount,subject,notifyUrl){
@@ -53,12 +55,15 @@ export function alipay(env) {
   if(env.PAYMENT !== 'alipay') return null
   if(!env.ALIPAY_APP_ID || !env.ALIPAY_SELLER_ID || !env.ORIGIN?.startsWith('https://'))
     throw Error('检查支付宝应用、卖家 ID 和 HTTPS 域名')
+  const alipayPublicKey=readFileSync(env.ALIPAY_PUBLIC_FILE,'ascii').trim()
+  if(!alipayPublicKey)throw Error('支付宝验签公钥不能为空')
   const sdk = new AlipaySdk({
     appId:env.ALIPAY_APP_ID, keyType:'PKCS8',
     privateKey:readFileSync(env.ALIPAY_PRIVATE_FILE,'ascii'),
-    alipayPublicKey:readFileSync(env.ALIPAY_PUBLIC_FILE,'ascii')
+    alipayPublicKey
   })
   return {
+    query:id=>queryTrade(sdk,id),
     async create(id, amount, subject){
       return precreate(sdk,id,amount,subject,env.ORIGIN+'/alipay/notify')
     },
@@ -76,13 +81,15 @@ export async function notify(db, pay, body){
   return settle(db,body,pay.sandbox===true)
 }
 
-export async function refreshSandbox(db,pay,id,email){
-  if(!pay?.sandbox||!['sandbox','test'].includes(db.mode))return 'error'
-  const row=await db.get("SELECT id FROM orders WHERE id=? AND email=? AND state='pending'",id,email)
-  if(!row)return 'unchanged'
+export async function refreshOrder(db,pay,id,email){
+  if(!pay?.query||!['test',pay.sandbox?'sandbox':'production'].includes(db.mode))return 'error'
+  const row=await db.get('SELECT id,state FROM orders WHERE id=? AND email=?',id,email)
+  if(!row)return 'missing'
+  if(row.state!=='pending')return 'unchanged'
   const body=await pay.query(row.id)
   if(body.gateway)return body.gateway
-  if(body.out_trade_no!==row.id||!await settle(db,body))return 'error'
+  if(!['TRADE_SUCCESS','TRADE_FINISHED','TRADE_CLOSED','WAIT_BUYER_PAY'].includes(body.trade_status)||
+     body.out_trade_no!==row.id||!await settle(db,body))return 'error'
   return body.trade_status==='WAIT_BUYER_PAY'?'waiting':'checked'
 }
 
