@@ -27,6 +27,8 @@ function isolate(driver,prefix){
 
 export async function database(){
   const config=connection()
+  if(!['localhost','127.0.0.1','::1'].includes(config.host)||config.socketPath)
+    throw Error('回归仅使用本机 MySQL')
   const prefix='t'+randomBytes(6).toString('hex')+'_'
   await migrate('migrate',config,prefix)
   const adapter=new PrismaMariaDb({...config,connectionLimit:8})
@@ -49,7 +51,7 @@ export function fixtures(db,server,origin,pay){
   const dir=mkdtempSync(join(tmpdir(),'shiye-')),file=join(dir,'otp.json')
   writeFileSync(file,JSON.stringify({email,secret}),{mode:0o600})
   const secure=origin.replace('http:','https:')
-  const app=site(db,{...process.env,PAYMENT:'off',SUPPORT_EMAIL:'help@example.test',ORIGIN:secure,ADMIN_EMAIL:email,ADMIN_TOTP_FILE:file,
+  const app=site(db,{MAIL_FROM:'sender@example.test',PAYMENT:'off',SUPPORT_EMAIL:'help@example.test',ORIGIN:secure,ADMIN_EMAIL:email,ADMIN_TOTP_FILE:file,
     MONTH_PRICE_FEN:'4900',SMTP_URL:'smtp://localhost',PROXY:'0'},pay??{
     create:async id=>'https://example.org/'+id,query:async()=>({gateway:'not_found'}),
     refund:async()=>true,queryRefund:async()=>'success'

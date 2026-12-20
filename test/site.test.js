@@ -1,3 +1,4 @@
+import './local.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {database,fixtures} from './fixtures.js'
@@ -7,7 +8,7 @@ import {checkCourse,submit} from '../server/import.js'
 import {alipay,notify,expiry,refundGateway,closeTrade,refreshOrder} from '../server/payment.js'
 import {once} from 'node:events'
 import {createServer,request} from 'node:http'
-import {database as configuredDatabase} from '../server/db.js'
+import {Socket} from 'node:net'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../components/billing.js'
@@ -64,14 +65,25 @@ test('OPS-02 通知独立验签，浏览器操作要求同源和对应权限',as
  assert.equal((await db.get("SELECT state FROM orders WHERE id='ops'")).state,'paid')
 })
 
-test('使用 .env 配置和正式表只读检查 Next.js 入口',async t=>{
- const db=await configuredDatabase()
+test('REL-01 回归进程禁止外部 TCP 连接',()=>{
+ for(const host of ['external.invalid','192.0.2.1']){
+   const socket=new Socket()
+   try{assert.throws(()=>socket.connect({host,port:443}),/仅允许回环/)}
+   finally{socket.destroy()}
+ }
+})
+
+test('REL-01 使用隔离表检查 Next.js 入口及敏感配置隔离',async t=>{
+ const db=await database()
  t.after(()=>db.close())
- const app=site(db,process.env)
+ const origin='https://shiye.example.test'
+ const env={ORIGIN:origin,PROXY:'1',PAYMENT:'off',ADMIN_EMAIL:'owner@example.test',
+   MAIL_FROM:'mail@example.test',SMTP_URL:'smtp://127.0.0.1:1',
+   ALIPAY_PRIVATE_KEY:'unused-test-key',MYSQL_PASSWORD:'unused-test-password'}
+ const app=site(db,env)
  const server=createServer(app).listen(0,'127.0.0.1')
  await once(server,'listening')
  t.after(()=>server.close())
- const origin=process.env.ORIGIN
  const visit=(path,method='GET')=>new Promise((resolve,reject)=>{
    request({host:'127.0.0.1',port:server.address().port,path,method,
      headers:{host:new URL(origin).host,origin,'x-forwarded-proto':'https','x-forwarded-for':'127.0.0.1'}},res=>{
@@ -87,7 +99,7 @@ test('使用 .env 配置和正式表只读检查 Next.js 入口',async t=>{
    assert.ok(page.html.includes('__NEXT_DATA__'))
    assert.ok(page.headers['cache-control'].includes('no-store'))
    for(const key of ['ALIPAY_PRIVATE_KEY','SMTP_URL','MYSQL_PASSWORD']){
-     const value=process.env[key]
+     const value=env[key]
      if(value?.length>=6)assert.ok(!page.html.includes(value),key)
    }
  }

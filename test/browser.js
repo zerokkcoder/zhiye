@@ -1,3 +1,4 @@
+import './local.js'
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 import {closeRenderer} from './http.js'
@@ -22,7 +23,7 @@ const ORIGIN='https://127.0.0.1:'+server.address().port
 const session=fixtures(db,server,ORIGIN)
 let browser
 try{
- browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu']})
+ browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-gpu','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']})
  const p=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:1340,height:920}})
  p.setDefaultTimeout(12000)
  const login=async email=>{

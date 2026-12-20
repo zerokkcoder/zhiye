@@ -43,7 +43,14 @@ Prisma Client 处理业务模型和事务。需显式行锁、条件更新或聚
 
 ## 本机验收
 
-先构建并确认 .env 对应本机可用于测试的 MySQL。执行 `npm test` 与 `npm run browser`。测试直接使用 .env 的 MYSQL_DATABASE，入口检查只读访问该库的正式表。业务回归仅写入随机前缀临时表，完成后清理，测试账号需有建表、建索引和删除临时表权限。请勿授予线上运行账号这些权限。Chrome 回归在本机随机端口临时提供 HTTPS。测试用例在进程内替换外部交易服务、邮件接收端及验证器凭据，不触发真实收款、退款或验证码投递。
+从 Git 源码仓库运行 `npm run release:check`。需要 Node.js 24.12+、npm、Git、本机 MySQL、已安装的 Chrome 和 npm 仓库网络。无需提前安装项目依赖。部署压缩包不含测试脚本。
+
+1. 使用本机 .env 中的 MYSQL_HOST、MYSQL_PORT、MYSQL_USER、MYSQL_PASSWORD、MYSQL_DATABASE，或通过同名环境变量提供，后者优先。仅允许回环地址。建议使用独立空库，账号需具备读写、建表、建索引和删除临时表权限。请勿授予线上运行账号这些权限。
+2. 脚本从 Git 跟踪的源码路径复制工作区文件到新临时目录。新增源码应先加入 Git。不会复制 .env、私有课程、node_modules 或构建缓存。安装、审计和构建不传入项目配置。依次执行 `npm ci --include=dev --no-audit --no-fund`、`npm audit --include=dev --audit-level=low`、`npm run build`、`npm test` 和 `npm run browser`。任一步失败返回非零，结束时清理临时目录。
+3. 测试只接收上述 MySQL 连接参数。包括入口检查在内均使用随机前缀测试表，结束后删除。Node 测试进程限制 TCP 目标为回环地址，Chrome 用本机临时 HTTPS，邮件用临时 SMTP，支付宝交易使用进程内替身，验签使用临时密钥。无需正式 SMTP、支付、管理员验证器配置或已迁移的正式表。测试不包含 MySQL 8 专项升级演练及真实商户验收。
+4. 日常开发可先执行 `npm run build`，再单独运行 `npm test` 或 `npm run browser`。单独运行会加载当前目录 .env。完整干净回归请用上述 release:check 命令。
+
+依赖审计覆盖开发依赖。当前通过 npm overrides 固定 @prisma/config 的 effect 3.22.6，升级 Prisma 时检查上游是否已采用修复版本再移除。支付宝 SDK 间接依赖停止维护的 crypto-js，跟踪 SDK 升级公告。变更依赖后提交 package.json 和 package-lock.json，部署时重新安装构建。REL-01 沿用 MySQL V2，回退时同步还原锁文件和对应构建。
 
 ## MySQL 8.0 数据库升级
 

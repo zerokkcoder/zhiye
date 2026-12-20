@@ -13,12 +13,13 @@
     "build": "prisma generate && next build --webpack",
     "dev": "next dev --webpack -H 127.0.0.1",
     "start": "node --env-file-if-exists=.env --import ./server/preflight.js ./node_modules/next/dist/bin/next start -H 127.0.0.1",
-    "test": "node --env-file=.env --test --test-isolation=none test/site.test.js",
+    "release:check": "node test/release.js",
+    "test": "node --env-file-if-exists=.env --test --test-isolation=none test/site.test.js",
     "course:new": "node studio/create.js",
     "course:test": "node --env-file=.env test/course.js",
     "course:check": "node server/import.js --check",
     "import": "node --env-file-if-exists=.env server/import.js",
-    "browser": "node --env-file=.env test/browser.js",
+    "browser": "node --env-file-if-exists=.env test/browser.js",
     "postinstall": "prisma generate"
   },
   "dependencies": {
@@ -26,7 +27,7 @@
     "@prisma/client": "7.10.1",
     "acorn": "^8.19.2",
     "alipay-sdk": "^4.14.0",
-    "csv-parse": "^6.2.1",
+    "csv-parse": "7.0.3",
     "mysql2": "^3.27.0",
     "next": "16.5.3",
     "nodemailer": "^10.6.8",
@@ -35,6 +36,11 @@
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.6"
+    }
   },
   "devDependencies": {
     "playwright-core": "^1.66.1",
