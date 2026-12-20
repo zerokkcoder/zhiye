@@ -67,3 +67,9 @@ main{min-height:75vh;padding:34px 0 70px}.hero{display:flex;align-items:center;j
 .checkout .notice{text-align:left;margin:14px 0}
 .checkout .notice p{margin:5px 0 0;color:inherit}
 @media(max-width:620px){.purchase,.checkout{margin:0 auto}.checkout h2{margin-top:0}}
+
+footer{overflow-wrap:anywhere}
+.terms{max-width:800px;margin:0 auto;line-height:1.85}
+.terms section{border-top:1px solid #dde3ec;margin-top:24px;padding-top:8px;scroll-margin-top:20px}
+.terms a{color:var(--blue)}
+.terms h1{font-size:clamp(26px,4vw,38px);letter-spacing:0}

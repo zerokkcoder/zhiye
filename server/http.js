@@ -104,7 +104,7 @@ async function dispatch(ctx,policy,handler){
     const result=await handler({...ctx,...services,body,viewer:user})
     if(policy.page&&!result?.redirect){
       const site={page:policy.name,email,admin,needsVerification,active,until,monthly,enabled:!!pay,
-        canQuery:!!pay?.query,support:env.SUPPORT_EMAIL||env.ADMIN_EMAIL,...result}
+        canQuery:!!pay?.query,support:services.support,...result}
       return {props:{site}}
     }
     return result

@@ -29,7 +29,7 @@ export function Purchase(site){
   const {title,amount,item,active,until,previous,originalTitle,changed,email,support}=site
   const month=item==='month'
   return <section className="panel purchase">
-    <small>确认购买　/　支付宝当面付</small>
+    <small>确认购买　/　人民币（CNY）</small>
     <h2>{title}</h2>
     <div className="price"><span>{month?'全站月卡 · 30 天':'单课买断 · 长期有效'}</span><strong>{money(amount)}</strong></div>
     <p>学习账号　{email}</p>
@@ -43,7 +43,8 @@ export function Purchase(site){
         {active&&<p className="notice">你的月卡已覆盖本课程，有效至 {date(until)}。买断后月卡到期仍可学，月卡期限不变。</p>}</>}
     <h3>退款与售后</h3>
     <p>付款后在<a href="/mine#orders">我的学习 → 订单记录</a>选择「申请退款」。管理员逐笔审核，可核准部分金额。部分退款保留权益，累计全退后{month?'扣除本单 30 天并重新计算有效期':'撤销本单买断权益'}。</p>
-    <p>客服　{support} · <a href="/terms">服务条款与隐私说明</a></p>
+    {site.enabled&&<p>支付宝当面付 · 请先确认所在地区和账号支持扫码付款。</p>}
+    <p>{support&&<>客服　<a href={'mailto:'+support}>{support}</a> · </>}<a href="/terms">服务条款</a> · <a href="/terms#privacy">隐私说明</a></p>
     <Confirm site={site} label={(previous?'继续支付 ':'确认购买 ')+money(amount)} retryId={previous}/>
     <a href={month?'/':'/course/'+item}>{month?'返回课程广场':active?'使用月卡学习':'返回课程'}</a>
   </section>

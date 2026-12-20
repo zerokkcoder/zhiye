@@ -26,5 +26,8 @@ export function settings(env){
   try{smtp=new URL(env.SMTP_URL)}catch{}
   if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(env.ADMIN_EMAIL||'')||!env.MAIL_FROM?.trim()||
     !smtp?.hostname||!['smtp:','smtps:'].includes(smtp.protocol))throw Error('请检查管理员和邮件配置')
-  return {host,monthly}
+  const support=env.SUPPORT_EMAIL?.trim()||''
+  if(support&&!/^[-a-z0-9_.+]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(support))throw Error('请检查 SUPPORT_EMAIL')
+  if(env.PAYMENT==='alipay'&&!support)throw Error('启用收款请填写公开客服邮箱 SUPPORT_EMAIL')
+  return {host,monthly,support}
 }

@@ -25,7 +25,10 @@ export default function Application({Component,pageProps}){
     <main>
       <Component {...site}/>
       {site.orders&&<History {...site}/>}
+      {site.page==='mine'&&<p><a className="current" href="/terms#support">退款与售后</a>　<a className="current" href="/terms#privacy">隐私与账号</a></p>}
     </main>
-    <footer>拾页　<a href="/terms">服务条款与隐私说明</a>　{site.support}</footer>
+    <footer>拾页　<a href="/terms">服务条款与隐私说明</a>　<a href="/terms#support">退款与售后</a>
+      {site.support&&<>　客服 <a href={'mailto:'+site.support}>{site.support}</a></>}
+    </footer>
   </>
 }

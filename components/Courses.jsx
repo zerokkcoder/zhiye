@@ -71,7 +71,7 @@ export function Login({adminLogin,email,admin,address,returnTo}){
       </form></>:<form action={'/login'+suffix} method="post">
         <input required type="email" name="email" placeholder="你的邮箱地址"/><button>获取验证码</button>
       </form>}
-    <p>继续即表示同意<a href="/terms">服务条款与隐私说明</a></p>
+    <p>获取验证码前请阅读<a href="/terms">服务条款</a>和<a href="/terms#privacy">隐私说明</a>。继续登录即表示同意服务条款。</p>
   </section>
 }
 
@@ -81,14 +81,5 @@ export function Verify({configured,failed}){
       {failed&&<p role="alert">动态码无效或已使用，请使用新动态码。连续失败 5 次需等待 5 分钟。</p>}
       <form method="post" action="/admin/verify"><Code placeholder="六位动态码"/><button>验证并进入后台</button></form></>:
       <p>尚未配置管理员验证器，请联系站点运维人员完成绑定。</p>}
-  </section>
-}
-
-export function Terms({support}){
-  return <section className="panel"><h2>服务条款与隐私说明</h2>
-    <p>单课买断后可长期访问该课程，下架后仍可从「我的学习」进入。月卡自付款确认起生效，续费在现有期限上增加 30 天，仅含在架课程，不自动续费。</p>
-    <p>单课和月卡均可在「我的学习」按订单申请退还剩余全款。管理员逐笔审核，可核准全额或部分金额。部分退款保留权益，累计全额退款后撤销该笔买断或扣除该笔月卡，其他买断和续费仍有效。退款按适用法律及订单履行情况处理。</p>
-    <p>课件仅供本人学习。支付异常、退款异议、账号注销或数据更正请联系 {support}，并提供订单号。</p>
-    <p>我们使用邮箱发送登录验证码，以会话 Cookie 维持一天登录状态，并保存订单号、交易号、金额与购买记录以提供课程和处理售后。邮件服务商负责投递验证码，支付宝处理付款。请勿向客服提供验证码或支付密码。</p>
   </section>
 }

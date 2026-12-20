@@ -482,6 +482,35 @@ test('UX-01 登录只返回站内学习路径，登录前不创建订单',async 
  assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,0)
 })
 
+test('LEG-01 海外发布信息、客服渠道和收款状态',async t=>{
+ const db=await database()
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const base='http://127.0.0.1:'+server.address().port
+ const env={ORIGIN:base.replace('http:','https:'),ADMIN_EMAIL:'private@example.test',
+   SMTP_URL:'smtp://localhost',MAIL_FROM:'sender@example.test'}
+ assert.throws(()=>configure({...env,SUPPORT_EMAIL:'help@example.test?cc=other'},null),/SUPPORT_EMAIL/)
+ const visit=async(support,pay)=>{
+   const handler=site(db,{...env,SUPPORT_EMAIL:support},pay)
+   server.on('request',handler)
+   try{
+     const res=await fetch(base+'/terms')
+     assert.equal(res.status,200)
+     const html=await res.text()
+     assert.ok(!html.includes(env.ADMIN_EMAIL))
+     return html
+   }finally{server.off('request',handler)}
+ }
+ const closed=await visit('',null)
+ assert.match(closed,/当前未开放收款/)
+ assert.ok(!closed.includes('mailto:'))
+ const live=await visit('help@example.test',{})
+ for(const label of ['人民币','当面付','海外','退款与售后','部分退款','隐私与账号','mailto:help@example.test','不自动扣款'])
+   assert.ok(live.includes(label),label)
+ assert.ok(!live.includes('当前未开放收款'))
+})
+
 test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期和退出',async t=>{
  const db=await database(),inbox=[]
  const smtp=new SMTPServer({

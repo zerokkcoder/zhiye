@@ -49,7 +49,7 @@ export function fixtures(db,server,origin,pay){
   const dir=mkdtempSync(join(tmpdir(),'shiye-')),file=join(dir,'otp.json')
   writeFileSync(file,JSON.stringify({email,secret}),{mode:0o600})
   const secure=origin.replace('http:','https:')
-  const app=site(db,{...process.env,PAYMENT:'off',ORIGIN:secure,ADMIN_EMAIL:email,ADMIN_TOTP_FILE:file,
+  const app=site(db,{...process.env,PAYMENT:'off',SUPPORT_EMAIL:'help@example.test',ORIGIN:secure,ADMIN_EMAIL:email,ADMIN_TOTP_FILE:file,
     MONTH_PRICE_FEN:'4900',SMTP_URL:'smtp://localhost',PROXY:'0'},pay??{
     create:async id=>'https://example.org/'+id,query:async()=>({gateway:'not_found'}),
     refund:async()=>true,queryRefund:async()=>'success'
