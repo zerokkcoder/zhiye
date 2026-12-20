@@ -1,21 +1,55 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {database} from '../server/db.js'
-import {site} from '../server/index.js'
+import {database,fixtures} from './fixtures.js'
+import {site,closeRenderer} from '../server/index.js'
 import {submit} from '../server/import.js'
-import {alipay,notify,expiry,sandboxPay,refreshOrder} from '../server/payment.js'
+import {alipay,notify,expiry,refundGateway,closeTrade,refreshOrder} from '../server/payment.js'
 import {once} from 'node:events'
-import {createServer} from 'node:http'
+import {createServer,request} from 'node:http'
+import {database as configuredDatabase} from '../server/db.js'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
-import {AlipaySdk} from 'alipay-sdk'
 import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
-import {readBill,compare,csv} from '../app/billing.js'
+import {readBill,compare,csv} from '../components/billing.js'
 import {SMTPServer} from 'smtp-server'
 import {Secret,TOTP} from 'otpauth'
 import {mkdirSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync,rmSync,symlinkSync,linkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareLesson} from '../server/lesson.js'
+
+test.after(closeRenderer)
+
+test('使用 .env 配置和正式表只读检查 Next.js 入口',async t=>{
+ const db=await configuredDatabase()
+ t.after(()=>db.close())
+ const app=site(db,process.env)
+ const server=app.listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(()=>server.close())
+ const origin=process.env.ORIGIN
+ const visit=(path,method='GET')=>new Promise((resolve,reject)=>{
+   request({host:'127.0.0.1',port:server.address().port,path,method,
+     headers:{host:new URL(origin).host,origin}},res=>{
+       let html=''
+       res.setEncoding('utf8')
+       res.on('data',chunk=>html+=chunk)
+       res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,html}))
+     }).on('error',reject).end()
+ })
+ for(const path of ['/','/login','/terms']){
+   const page=await visit(path)
+   assert.equal(page.status,200,path)
+   assert.ok(page.html.includes('__NEXT_DATA__'))
+   assert.ok(page.headers['cache-control'].includes('no-store'))
+   for(const key of ['ALIPAY_PRIVATE_KEY','SMTP_URL','MYSQL_PASSWORD']){
+     const value=process.env[key]
+     if(value?.length>=6)assert.ok(!page.html.includes(value),key)
+   }
+ }
+ assert.equal((await visit('/admin')).status,302)
+ assert.equal((await visit('/simulate/disabled','POST')).status,404)
+ assert.equal((await visit('/.env')).status,404)
+})
 
 test('正式当面付从环境变量读取密钥并拒绝应用公钥和错误配置',async()=>{
  const app=generateKeyPairSync('rsa',{modulusLength:2048})
@@ -72,7 +106,7 @@ test('SEC-03 限制课件目录、链接文件、类型、字节总量与外部�
    slug:'fixture',title:'示例',intro:'测试',category:'测试',art:1,priceFen:100,
    lessons:files.map(file=>({file,title:'标题'}))
  }))
- const db=await database('test')
+ const db=await database()
  t.after(()=>db.close())
  await assert.rejects(submit(db,'studio'),/目录/)
  await assert.rejects(submit(db,'examples/layout/../photo'),/目录/)
@@ -122,7 +156,7 @@ test('SEC-03 限制课件目录、链接文件、类型、字节总量与外部�
 })
 
 test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与审核记录隔离',async t=>{
- const db=await database('test')
+ const db=await database()
  const dir=mkdtempSync(join(tmpdir(),'zy-auth-')),file=join(dir,'factor.json')
  const owner='owner@example.test',secret=new Secret({size:20}).base32
  writeFileSync(file,JSON.stringify({email:owner,secret}))
@@ -184,7 +218,7 @@ test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与�
 })
 
 test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期和退出',async t=>{
- const db=await database('test'),inbox=[]
+ const db=await database(),inbox=[]
  const smtp=new SMTPServer({
    disabledCommands:['AUTH','STARTTLS'],disableReverseLookup:true,
    onData(stream,session,done){
@@ -209,7 +243,7 @@ test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期�
  const owner='owner@example.test',email='reader@example.test'
  const env={NODE_ENV:'production',ORIGIN:origin,ADMIN_EMAIL:owner,MAIL_FROM:'sender@example.test',
    SMTP_URL:'smtp://127.0.0.1:'+listener.address().port}
- assert.throws(()=>site(db,{...env,DEMO:'1',ORIGIN:base}))
+ assert.throws(()=>site(db,{...env,ORIGIN:base}))
  server.on('request',site(db,env))
  const request=(path,data,cookie='')=>fetch(base+path,{headers:{origin,cookie},redirect:'manual',
    method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined})
@@ -267,14 +301,14 @@ test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期�
 })
 
 test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与课件权限一致',async t=>{
- const db=await database('test')
+ const db=await database()
  const server=createServer().listen(0,'127.0.0.1')
  await once(server,'listening')
  t.after(async()=>{server.close();await db.close()})
  const origin='http://127.0.0.1:'+server.address().port,email='student@example.com'
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin}))
+ const session=fixtures(db,server,origin)
  const post=(cookie,path,data)=>fetch(origin+path,{method:'POST',headers:{origin,cookie},redirect:'manual',body:new URLSearchParams(data)})
- const login=async email=>(await post('','/login',{email})).headers.get('set-cookie').split(';')[0]
+ const login=session
  const student=await login(email),admin=await login('admin@example.com')
  const get=(path,cookie=student)=>fetch(origin+path,{headers:{cookie},redirect:'manual'})
  const review=async(id,status)=>assert.equal((await post(admin,'/review/'+id,{status,reason:'测试'})).status,302)
@@ -352,6 +386,7 @@ test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与�
  await paid('restart',null,start+2*month+60)
  assert.equal(await expiry(db,email),start+3*month+60)
  await check(photo,200)
+ await db.run("UPDATE orders SET provider_id='restart-trade' WHERE id='restart'")
  const approve=async(version,amount)=>{
    assert.equal((await post(student,'/refund/restart',{version,reason:'月卡退款'})).status,303)
    const {id}=await db.get("SELECT id FROM refunds WHERE active_order='restart'")
@@ -368,7 +403,7 @@ test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与�
 })
 
 test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响原订单',async t=>{
- const db=await database('test')
+ const db=await database()
  const server=createServer().listen(0,'127.0.0.1')
  await once(server,'listening')
  t.after(async()=>{server.close();await db.close()})
@@ -384,7 +419,7 @@ test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响�
  const renewalPaid=(await db.get("SELECT paid FROM orders WHERE id='renew'")).paid
  const calls=[],amounts=new Map()
  let mode='timeout'
- const pay=sandboxPay(()=>({async exec(method,{bizContent:b},opts){
+ const pay=refundGateway(()=>({async exec(method,{bizContent:b},opts){
    assert.equal(opts.validateSign,true)
    const reply={code:'10000',tradeNo:'tx-'+b.out_trade_no,outTradeNo:b.out_trade_no}
    if(method==='alipay.trade.refund'){
@@ -399,9 +434,9 @@ test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响�
    return {...reply,outRequestNo:mode==='mismatch'?'other':b.out_request_no,refundStatus:'REFUND_SUCCESS',
      refundAmount:mode==='wrong'?'0.01':amounts.get(b.out_request_no)}
  }}))
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
+ const session=fixtures(db,server,origin,pay)
  const post=(cookie,path,data)=>fetch(origin+path,{method:'POST',headers:{origin,cookie},redirect:'manual',body:new URLSearchParams(data)})
- const login=async email=>(await post('','/login',{email})).headers.get('set-cookie').split(';')[0]
+ const login=session
  const student=await login(email),admin=await login('admin@example.com')
  const apply=(id,version=0,cookie=student)=>post(cookie,'/refund/'+id,{reason:'测试',version})
  const active=id=>db.get('SELECT * FROM refunds WHERE active_order=?',id)
@@ -428,6 +463,9 @@ test('PAY-06 逐笔复核、并发审批、失败重试和累计全退只影响�
  await review(await active('a'),'query')
  assert.equal((await active('a')).state,'pending')
  assert.deepEqual(calls,[r.id])
+ await review(await active('a'),'retry')
+ assert.deepEqual(calls,[r.id])
+ mode='wrong'
  await review(await active('a'),'retry')
  assert.deepEqual(calls,[r.id,r.id])
  assert.equal((await active('a')).state,'pending')
@@ -485,12 +523,12 @@ test('PAY-05 支付宝单日明细解析、双向漏单、重复、退款复核�
 })
 
 test('PAY-05 审计限管理员，拒绝伪造通知，跨日补单按付款日核对且不泄露原文',async t=>{
- const db=await database('test')
+ const db=await database()
  const server=createServer().listen(0,'127.0.0.1')
  await once(server,'listening')
  t.after(async()=>{server.close();await db.close()})
  const origin='http://127.0.0.1:'+server.address().port
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin}))
+ const session=fixtures(db,server,origin)
  const email='student@example.com'
  const body={out_trade_no:'testpay',trade_no:'tx1',trade_status:'TRADE_SUCCESS',total_amount:'49.00',
    gmt_payment:'2025-01-01 23:59:59',buyer_id:'private-buyer',sign:'private-sign'}
@@ -501,10 +539,7 @@ test('PAY-05 审计限管理员，拒绝伪造通知，跨日补单按付款日�
  const today=new Date(Date.now()+28800000).toISOString().slice(0,10)
  let cookie=''
  const get=day=>fetch(origin+'/admin/payments/'+day,{headers:{cookie},redirect:'manual'})
- const login=async email=>{
-   const r=await fetch(origin+'/login',{method:'POST',headers:{origin,cookie},body:new URLSearchParams({email}),redirect:'manual'})
-   cookie=r.headers.get('set-cookie').split(';')[0]
- }
+ const login=async email=>{cookie=await session(email)}
  assert.equal((await get(today)).status,302)
  await login(email)
  assert.equal((await get(today)).status,302)
@@ -520,7 +555,7 @@ test('PAY-05 审计限管理员，拒绝伪造通知，跨日补单按付款日�
 })
 
 test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进度',async t=>{
- const db=await database('test')
+ const db=await database()
  const server=createServer()
  t.after(async()=>{
    if(server.listening)await new Promise(resolve=>server.close(resolve))
@@ -575,7 +610,7 @@ test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进�
 })
 
 test('PAY-03 超时仅按网关结果关单，延迟付款、全额退款和乱序通知不会误开课',async t=>{
- const db=await database('test')
+ const db=await database()
  t.after(()=>db.close())
  const email='student@example.com'
  for(const id of ['late','timeout','refund','race','failed']){
@@ -602,12 +637,12 @@ test('PAY-03 超时仅按网关结果关单，延迟付款、全额退款和乱�
  assert.equal(await state('failed'),'paid')
  pay.query=async id=>trade(id,'WAIT_BUYER_PAY')
  const response={code:'10000',outTradeNo:'timeout',tradeNo:'tx-timeout'}
- pay.close=sandboxPay(()=>({async exec(method,params,options){
+ pay.close=(id,tradeNo)=>closeTrade({async exec(method,params,options){
    assert.equal(method,'alipay.trade.close')
    assert.deepEqual(params.bizContent,{out_trade_no:'timeout'})
    assert.equal(options.validateSign,true)
    return response
- }})).close
+ }},id,tradeNo)
  response.tradeNo='wrong'
  assert.equal(await refreshOrder(db,pay,'timeout',email),'error')
  response.tradeNo='tx-timeout'
@@ -628,7 +663,7 @@ test('PAY-03 超时仅按网关结果关单，延迟付款、全额退款和乱�
 })
 
 test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原订单，付款后不可复购',async t=>{
- const db=await database('test')
+ const db=await database()
  const course=await submit(db,'examples/layout')
  await db.run("UPDATE courses SET status='live' WHERE id=?",course)
  const server=createServer().listen(0,'127.0.0.1')
@@ -637,17 +672,17 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  const origin='http://127.0.0.1:'+server.address().port
  const calls=[]
  let fail=false
- const pay={sandbox:true,ready:()=>true,query:async()=>({gateway:'not_found'}),async create(id){
+ const pay={query:async()=>({gateway:'not_found'}),async create(id){
    calls.push(id)
    await new Promise(resolve=>setTimeout(resolve,80))
    if(fail)throw Error('timeout')
    return 'https://example.org/'+id
  }}
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
+ const session=fixtures(db,server,origin,pay)
  let cookie=''
  const post=(path,params={})=>fetch(origin+path,{headers:{origin,cookie},redirect:'manual',method:'POST',body:new URLSearchParams(params)})
  const get=path=>fetch(origin+path,{headers:{cookie},redirect:'manual'})
- const login=async email=>{cookie=(await post('/login',{email})).headers.get('set-cookie').split(';')[0]}
+ const login=async email=>{cookie=await session(email)}
  await login('student@example.com')
  const results=await Promise.all(Array.from({length:6},()=>post('/buy/'+course)))
  assert.equal(calls.length,1)
@@ -709,7 +744,7 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
 })
 
 test('正式站漏通知时仅本人能查单，异常不入账，晚到回调不重复开通',async t=>{
- const db=await database('test')
+ const db=await database()
  const server=createServer().listen(0,'127.0.0.1')
  await once(server,'listening')
  t.after(async()=>{server.close();await db.close()})
@@ -752,98 +787,13 @@ test('正式站漏通知时仅本人能查单，异常不入账，晚到回调�
  assert.equal((await db.get("SELECT state FROM orders WHERE id='other'")).state,'pending')
 })
 
-test('沙箱回调验签、来源隔离、重复投递和首次入账',async t=>{
- const db=await database('test')
- const url='https://example.com/alipay/notify'
- const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048})
- const sdk=new AlipaySdk({appId:'1234567890123456',keyType:'PKCS8',
-   privateKey:privateKey.export({format:'pem',type:'pkcs8'}),
-   alipayPublicKey:publicKey.export({format:'pem',type:'spki'})})
- const pay=sandboxPay(()=>sdk,url)
- const server=createServer().listen(0,'127.0.0.1')
- await once(server,'listening')
- const origin='http://127.0.0.1:'+server.address().port
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
- t.after(async()=>{server.close();await db.close()})
- await db.run("INSERT INTO orders(id,email,amount,created) VALUES('cb','student@example.com',1900,UNIX_TIMESTAMP())")
- const body={app_id:sdk.config.appId,seller_id:'seller',trade_status:'TRADE_SUCCESS',trade_no:'trade1',
-   out_trade_no:'cb',total_amount:'19.00',subject:'点餐 + 练习'}
- function signed(fields){
-   const content=Object.keys(fields).sort().map(k=>k+'='+fields[k]).join('&')
-   return {...fields,sign_type:'RSA2',sign:sign('RSA-SHA256',Buffer.from(content),privateKey).toString('base64')}
- }
- const headers={'x-forwarded-host':'example.com'}
- const send=data=>fetch(origin+'/alipay/notify',{method:'POST',headers,body:new URLSearchParams(data)})
- assert.equal((await fetch(origin+'/login',{headers})).status,403)
- assert.equal((await send(body)).status,400)
- assert.equal((await send(signed({...body,app_id:'wrong'}))).status,400)
- assert.equal((await send(signed({...body,total_amount:'1.00'}))).status,400)
- assert.equal((await send({...signed(body),subject:'修改'})).status,400)
- assert.equal((await db.get('SELECT COUNT(*) n FROM receipts')).n,0)
- for(let i=0;i<2;i++)assert.equal(await (await send(signed(body))).text(),'success')
- assert.deepEqual({...await db.get('SELECT deliveries,first_credit FROM receipts')},{deliveries:2,first_credit:1})
- assert.equal((await db.get('SELECT state FROM orders')).state,'paid')
-})
-
-test('沙箱下单及主动查单，拒绝模拟付款、订单错配和金额错配',async t=>{
- const db=await database('test')
- const id=await submit(db,'examples/layout')
- await db.run("UPDATE courses SET status='live' WHERE id=?",id)
- let result
- const pay=sandboxPay(()=>({async exec(method,params,options){
-   assert.equal(options.validateSign,true)
-   assert.equal(params.notifyUrl,undefined)
-   if(method==='alipay.trade.precreate'){
-     assert.equal(params.bizContent.product_code,'FACE_TO_FACE_PAYMENT')
-     assert.equal(params.bizContent.total_amount,'39.00')
-     return {code:'10000',outTradeNo:params.bizContent.out_trade_no,qrCode:'https://example.org/test'}
-   }
-   assert.equal(method,'alipay.trade.query')
-   return result
- }}))
- const server=createServer().listen(0,'127.0.0.1')
- await once(server,'listening')
- const origin='http://127.0.0.1:'+server.address().port
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin},pay))
- t.after(async()=>{server.close();await db.close()})
- let cookie=''
- const post=(path,data={})=>fetch(origin+path,{method:'POST',redirect:'manual',
-   headers:{origin,cookie,accept:'application/json'},body:new URLSearchParams(data)})
- const login=await post('/login',{email:'student@example.com'})
- cookie=login.headers.get('set-cookie').split(';')[0]
- const checkout=await post('/buy/'+id)
- assert.equal(checkout.status,303)
- const page=await fetch(origin+checkout.headers.get('location'),{headers:{cookie}})
- assert.match(await page.text(),/data-sandbox="true"/)
- const order=await db.get('SELECT * FROM orders')
- assert.equal((await post('/simulate/'+order.id)).status,404)
- const refresh=async()=> (await (await post('/refresh/'+order.id)).json()).state
- result={code:'20000',subCode:'aop.ACQ.SYSTEM_ERROR'}
- assert.equal((await (await post('/refresh/'+order.id)).json()).gateway,'error')
- assert.equal((await post('/buy/'+id,{channel:'page'})).status,400)
- assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,1)
- result={code:'10000',tradeNo:'test001',outTradeNo:'wrong',tradeStatus:'TRADE_SUCCESS',totalAmount:'39.00'}
- assert.equal(await refresh(),'pending')
- result.outTradeNo=order.id
- result.totalAmount='0.01'
- assert.equal(await refresh(),'pending')
- result.totalAmount='39.00'
- result.tradeStatus='WAIT_BUYER_PAY'
- assert.equal((await (await post('/refresh/'+order.id)).json()).gateway,'waiting')
- assert.equal(await refresh(),'pending')
- result.tradeStatus='TRADE_SUCCESS'
- assert.equal(await refresh(),'paid')
- assert.equal(await refresh(),'paid')
- assert.equal((await fetch(origin+'/content/'+id+'/2',{headers:{cookie}})).status,200)
-})
-
 test('审核、隔离、购买、下架、续费',async t=>{
- const db=await database('test')
+ const db=await database()
  const id=await submit(db,'examples/layout')
  const server=createServer().listen(0,'127.0.0.1')
  await once(server,'listening')
  const origin='http://127.0.0.1:'+server.address().port
- server.on('request',site(db,{DEMO:'1',ORIGIN:origin}))
+ const session=fixtures(db,server,origin)
  t.after(async()=>{server.close();await db.close()})
  let cookie=''
  async function request(url,status=200,data){
@@ -854,15 +804,17 @@ test('审核、隔离、购买、下架、续费',async t=>{
   if(r.headers.has('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0]
   return str
  }
+ const confirm=order=>notify(db,{verify:()=>true},{out_trade_no:order.id,trade_no:'tx-'+order.id,
+   trade_status:'TRADE_SUCCESS',total_amount:(order.amount/100).toFixed(2)})
  await request('/content/1/1',404)
  await request('/admin',302)
- await request('/login',302,{email:'admin@example.com'})
+ cookie=await session('admin@example.com')
  await request('/admin')
  await request('/content/1/2')
  await request('/review/'+id,302,{status:'live',reason:'private-review-note'})
  await request('/logout',302,{})
  const catalog=await request('/')
- assert.match(catalog,/id="__nuxt"/)
+ assert.match(catalog,/id="__next"/)
  assert.match(catalog,/CSS 布局入门/)
  assert.doesNotMatch(catalog,/private-review-note|admin@example.com|provider_id/)
  const detail=await request('/course/1')
@@ -875,7 +827,7 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await db.run('UPDATE lessons SET html=? WHERE course=1 AND num=1',lesson)
  await request('/content/1/2',403)
  await request('/course/1/2',403)
- await request('/login',302,{email:'student@example.com'})
+ cookie=await session('student@example.com')
  await request('/admin',302)
  assert.match(await request('/login?admin=1'),/当前账号没有管理权限/)
  await request('/review/1',403,{status:'offline',reason:''})
@@ -883,7 +835,7 @@ test('审核、隔离、购买、下架、续费',async t=>{
  const order=await db.get('SELECT * FROM orders')
  assert.equal(order.amount,3900)
  await request('/content/1/2',403)
- await request('/simulate/'+order.id,302,{})
+ assert.ok(await confirm(order))
  const mine=await request('/mine')
  assert.doesNotMatch(mine,/private-review-note|admin@example.com|provider_id/)
  await request('/content/1/2')
@@ -893,18 +845,18 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await request('/buy/month',303,{renewFrom:'0'})
  await request('/buy/month',303,{renewFrom:'0'})
  const month=await db.get('SELECT * FROM orders WHERE course IS NULL')
- await request('/simulate/'+month.id,302,{})
+ assert.ok(await confirm(month))
  const until=await expiry(db,month.email)
  assert.ok(until>Date.now()/1000)
  await request('/buy/month',303,{renewFrom:'0'})
  assert.equal((await db.get('SELECT COUNT(*) n FROM orders WHERE course IS NULL')).n,1)
  await request('/buy/month',303,{renewFrom:String(until)})
  const renewal=await db.get("SELECT * FROM orders WHERE course IS NULL AND state='pending'")
- await request('/simulate/'+renewal.id,302,{})
+ assert.ok(await confirm(renewal))
  assert.equal(await expiry(db,month.email),until+30*86400)
 })
 test('支付宝验签失败、金额不符、重放、退款关闭、月卡叠加',async()=>{
- const db=await database('test')
+ const db=await database()
  for(const id of ['1','2'])await db.run("INSERT INTO orders(id,email,amount,created) VALUES(?,'a',4900,UNIX_TIMESTAMP())",id)
  const body={trade_status:'TRADE_SUCCESS',trade_no:'ali1',total_amount:'49.00',out_trade_no:'1'}
  const pay={verify:()=>true}

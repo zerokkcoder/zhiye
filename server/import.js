@@ -78,21 +78,17 @@ export async function submit(db, dir) {
       return {title,html}
     }catch(error){throw Error(file+' 导入失败，'+error.message)}
   })
-  return db.transaction(async tx=>{
-    const id=(await tx.run('INSERT INTO courses(slug,title,category,intro,price,art) VALUES(?,?,?,?,?,?)',
-      c.slug,c.title,c.category,c.intro,c.priceFen,c.art)).insertId
-    for(const [i,{title,html}] of lessons.entries()){
-      await tx.run('INSERT INTO lessons VALUES(?,?,?,?)',id,i+1,title,html)
-    }
-    return id
+  const {id}=await db.prisma.course.create({
+    data:{slug:c.slug,title:c.title,category:c.category,intro:c.intro,price:c.priceFen,art:c.art,
+      lessons:{create:lessons.map((lesson,i)=>({...lesson,num:i+1}))}},
+    select:{id:true}
   })
+  return id
 }
 if(import.meta.main){
   const args=process.argv.slice(2)
-  const demo=args[0]==='--demo'
-  if(demo)args.shift()
   if(!args.length) throw Error('请提供课程目录')
-  const db=await database(demo?'demo':'production')
+  const db=await database()
   try{for(const dir of args) console.log(styleText('green','已提交审核'),await submit(db,dir))}
   finally{await db.close()}
 }

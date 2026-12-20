@@ -1,0 +1,177 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+model Code {
+  email    String @id @db.VarChar(200)
+  digest   String @db.Char(64)
+  expires  BigInt
+  attempts Int
+
+  @@map("codes")
+}
+
+model Session {
+  digest  String      @id @db.Char(64)
+  email   String      @db.VarChar(200)
+  expires BigInt
+  grant   AdminGrant?
+
+  @@index([expires])
+  @@map("sessions")
+}
+
+model AdminGrant {
+  digest  String  @id @db.Char(64)
+  expires BigInt
+  factor  String  @db.Char(64)
+  session Session @relation(fields: [digest], references: [digest], onDelete: Cascade)
+
+  @@map("admin_grants")
+}
+
+model AdminTotp {
+  email     String @id @db.VarChar(200)
+  last_step BigInt @default(0)
+  failures  Int    @default(0)
+  retry_at  BigInt @default(0)
+
+  @@map("admin_totp")
+}
+
+model AdminEvent {
+  id       BigInt @id @default(autoincrement())
+  occurred BigInt
+  actor    String @db.VarChar(200)
+  action   String @db.VarChar(32)
+  target   String @db.VarChar(80)
+  detail   String @db.VarChar(300)
+
+  @@index([occurred, id])
+  @@map("admin_events")
+}
+
+model Course {
+  id        Int       @id @default(autoincrement())
+  slug      String    @db.VarChar(60)
+  title     String    @db.VarChar(50)
+  category  String    @db.VarChar(12)
+  intro     String    @db.VarChar(240)
+  price     Int
+  art       Int       @db.TinyInt
+  status    String    @default("pending") @db.VarChar(16)
+  reason    String    @default("") @db.VarChar(300)
+  created   DateTime? @default(now()) @db.Timestamp(0)
+  reviewer  String?   @db.VarChar(200)
+  reviewed  BigInt?
+  live_slug String?   @unique @default(dbgenerated()) @db.VarChar(60)
+  lessons   Lesson[]
+  orders    Order[]
+
+  @@index([slug, status])
+  @@map("courses")
+}
+
+model Lesson {
+  course Int
+  num    Int
+  title  String @db.VarChar(80)
+  html   String @db.MediumText
+  parent Course @relation(fields: [course], references: [id])
+
+  @@id([course, num])
+  @@map("lessons")
+}
+
+model Order {
+  id          String        @id @db.Char(32)
+  email       String        @db.VarChar(200)
+  course      Int?
+  amount      Int
+  state       String        @default("pending") @db.VarChar(16)
+  created     BigInt
+  paid        BigInt?
+  provider_id String?       @unique @db.VarChar(80)
+  product     Course?       @relation(fields: [course], references: [id])
+  checkout    Checkout?
+  check       PaymentCheck?
+  refunds     Refund[]
+
+  @@index([email, state])
+  @@index([email, created], map: "ops01_buyer")
+  @@index([created], map: "ops01_recent")
+  @@index([state, created], map: "ops01_state")
+  @@map("orders")
+}
+
+model Checkout {
+  email       String  @db.VarChar(200)
+  product     String  @db.VarChar(70)
+  order_id    String? @unique @db.Char(32)
+  qr          String? @db.Text
+  valid_until BigInt  @default(0)
+  lease_until BigInt  @default(0)
+  order       Order?  @relation(fields: [order_id], references: [id])
+
+  @@id([email, product])
+  @@map("checkouts")
+}
+
+model PaymentCheck {
+  order_id String  @id @db.Char(32)
+  attempts Int     @default(0)
+  next_at  BigInt?
+  last_at  BigInt?
+  result   String? @db.VarChar(24)
+  order    Order   @relation(fields: [order_id], references: [id])
+
+  @@index([next_at])
+  @@map("payment_checks")
+}
+
+model PaymentEvent {
+  id           BigInt  @id @default(autoincrement())
+  occurred     BigInt
+  order_id     String? @db.Char(32)
+  source       String  @db.VarChar(16)
+  gateway      String? @db.VarChar(24)
+  outcome      String  @db.VarChar(24)
+  prior_state  String? @db.VarChar(16)
+  final_state  String? @db.VarChar(16)
+  payment_time BigInt?
+
+  @@index([occurred, id])
+  @@index([order_id, payment_time])
+  @@map("payment_events")
+}
+
+model Refund {
+  id           String  @id @db.Char(32)
+  order_id     String  @db.Char(32)
+  state        String  @default("requested") @db.VarChar(16)
+  reason       String  @db.VarChar(240)
+  note         String  @default("") @db.VarChar(240)
+  amount       Int?
+  reviewer     String? @db.VarChar(200)
+  created      BigInt
+  updated      BigInt
+  attempts     Int     @default(0)
+  lease_until  BigInt  @default(0)
+  active_order String? @unique @default(dbgenerated()) @db.Char(32)
+  order        Order   @relation(fields: [order_id], references: [id])
+
+  @@index([order_id, state])
+  @@index([state, created])
+  @@map("refunds")
+}
+
+model SchemaMigration {
+  version    Int       @id
+  applied_at DateTime? @default(now()) @db.Timestamp(0)
+
+  @@map("schema_migrations")
+}

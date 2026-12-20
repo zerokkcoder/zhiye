@@ -8,7 +8,8 @@ import {prepareLesson} from './lesson.js'
 import {registerPages} from './pages.js'
 import {registerCheckout} from './checkout.js'
 import {registerRefunds} from './refunds.js'
-import {handler} from '../.output/server/index.mjs'
+import next from 'next'
+import {content,review,refresh,status} from './actions.js'
 import {database} from './db.js'
 import {startRecovery} from './recovery.js'
 import {alipay,notify,expiry,refreshOrder} from './payment.js'
@@ -17,43 +18,54 @@ const hash=s=>createHash('sha256').update(s).digest('hex')
 const token=()=>randomBytes(24).toString('hex')
 const limit=(n,options={})=>rateLimit({windowMs:600000,limit:n,message:'请求频繁，请稍后再试',...options})
 const now=()=>Math.floor(Date.now()/1000)
+let frontend
+async function renderer(){
+  if(!frontend){
+    const app=next({dev:process.argv.includes('--dev')})
+    frontend=app.prepare().then(()=>app)
+  }
+  return frontend
+}
+export async function closeRenderer(){
+  if(frontend)await (await frontend).close()
+  frontend=undefined
+}
+
 export function site(db,env,pay=alipay(env)){
-  const {get,all}=db
+  const {get}=db
   const app=express()
-  const demo=env.DEMO==='1'
-  const sandbox=pay?.sandbox===true
-  if(sandbox&&(!demo||!['sandbox','test'].includes(db.mode)))throw Error('沙箱仅限本机测试库')
+  app.enable('case sensitive routing')
+  app.disable('x-powered-by')
   const origin=env.ORIGIN
   const monthly=Number(env.MONTH_PRICE_FEN||4900)
   if(!Number.isSafeInteger(monthly)||monthly<1||monthly>10000000) throw Error('月卡价格无效')
-  if(new URL(origin).origin!==origin || (demo ? (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||(pay&&!sandbox)||env.NODE_ENV==='production') :
-    (!origin.startsWith('https://')||!env.ADMIN_EMAIL||!env.SMTP_URL||!env.MAIL_FROM)))
-    throw Error('检查 ORIGIN、管理员和邮件配置，演示仅限本机')
+  if(new URL(origin).origin!==origin||!origin.startsWith('https://')||
+    !env.ADMIN_EMAIL||!env.SMTP_URL||!env.MAIL_FROM)
+    throw Error('检查 ORIGIN、管理员和邮件配置')
   if(env.PROXY==='1')app.set('trust proxy',1)
   app.use((req,res,next)=>{
     req.pageNonce=randomBytes(18).toString('base64')
     next()
   })
-  app.use(helmet({referrerPolicy:{policy:'same-origin'},strictTransportSecurity:!demo,contentSecurityPolicy:{directives:{
+  app.use(helmet({referrerPolicy:{policy:'same-origin'},strictTransportSecurity:true,contentSecurityPolicy:{directives:{
     'script-src':["'self'",req=>"'nonce-"+req.pageNonce+"'"],
-    'upgrade-insecure-requests':demo?null:[], 'frame-src':["'self'"],'frame-ancestors':["'self'"]
+    'upgrade-insecure-requests':[], 'frame-src':["'self'"],'frame-ancestors':["'self'"]
   }}}))
-  if(demo)app.use((req,res,next)=>{
-    if(req.method==='POST'&&req.path==='/alipay/notify')return next()
-    if(req.headers.host!==new URL(origin).host||req.headers.forwarded||
-      Object.keys(req.headers).some(h=>h.startsWith('x-forwarded-')||h==='x-real-ip'))return res.sendStatus(403)
-    next()
-  })
   app.use('/static',express.static('public',{index:false,fallthrough:false}))
-  app.use('/_nuxt',express.static('.output/public/_nuxt',{index:false,immutable:true,maxAge:'1y'}))
-  app.use(express.urlencoded({extended:false,limit:'32kb'}))
-  // Nitro handles the callback before browser-only origin and session checks.
-  app.post('/alipay/notify',(req,res)=>{
-    req.services={sandbox,pay,handleNotify:body=>notify(db,pay,body)}
+  app.get('/_next/*path',async(req,res)=>{
+    if(!req.path.startsWith('/_next/static/')&&!process.argv.includes('--dev'))return res.sendStatus(404)
+    const handler=(await renderer()).getRequestHandler()
     return handler(req,res)
   })
-  const cookie=sandbox?'sandbox_sid':demo?'sid':'__Host-sid'
-  const otp=demo?null:adminFactor(env)
+  app.use(express.urlencoded({extended:false,limit:'32kb'}))
+  app.post('/alipay/notify',async(req,res)=>{
+    res.type('text/plain')
+    try{if(await notify(db,pay,req.body))return res.send('success')}
+    catch{console.error('支付宝通知校验失败')}
+    res.status(400).send('failure')
+  })
+  const cookie='__Host-sid'
+  const otp=adminFactor(env)
   const factor=otp?hash(otp.secret.base32):null
   app.use(async (req,res,next)=>{
     res.set('Cache-Control','private, no-store')
@@ -62,12 +74,14 @@ export function site(db,env,pay=alipay(env)){
     const sid=(req.headers.cookie||'').split('; ').find(x=>x.startsWith(cookie+'='))?.split('=')[1]
     req.digest=hash(sid||'')
     const email=(await get('SELECT email FROM sessions WHERE digest=? AND expires>UNIX_TIMESTAMP()',req.digest))?.email||''
-    const owner=!!email&&email===(demo?'admin@example.com':env.ADMIN_EMAIL.toLowerCase())
-    const admin=owner&&(demo||!!(factor&&await get(
-      'SELECT 1 FROM admin_grants WHERE digest=? AND factor=? AND expires>UNIX_TIMESTAMP()',req.digest,factor)))
+    const owner=!!email&&email===env.ADMIN_EMAIL.toLowerCase()
+    const admin=owner&&!!(factor&&await get(
+      'SELECT 1 FROM admin_grants WHERE digest=? AND factor=? AND expires>UNIX_TIMESTAMP()',req.digest,factor))
     const needsVerification=owner&&!admin
     const until=email?await expiry(db,email):0
-    const owned=!email?new Set():new Set((await all("SELECT slug FROM orders JOIN courses ON courses.id=orders.course WHERE email=? AND state='paid'",email)).map(r=>r.slug))
+    const owned=new Set(email?(await db.prisma.course.findMany({
+      where:{orders:{some:{email,state:'paid'}}},select:{slug:true}
+    })).map(c=>c.slug):[])
     const active=until>now()
     const access=c=>admin||owned.has(c.slug)||(active&&c.status==='live')
     const visible=c=>!!c&&(admin||c.status==='live'||(c.status==='offline'&&owned.has(c.slug)))
@@ -76,13 +90,13 @@ export function site(db,env,pay=alipay(env)){
       db,recordAdmin,prepareLesson,viewer:{email,admin,owned,access,visible,present},
       refresh:(id,email,source)=>refreshOrder(db,pay,id,email,source)
     }
-    const enabled=sandbox?pay.ready():demo||!!pay
+    const enabled=!!pay
     Object.assign(res.locals,{email,admin,enabled,needsVerification})
-    // Only this explicit page model is serialized to the Vue hydration payload.
-    req.view=(page,props={})=>{
-      req.coursePage={page,email,admin,needsVerification,demo,sandbox,active,until,monthly,enabled,
-        canQuery:!!pay?.query,support:env.SUPPORT_EMAIL||env.ADMIN_EMAIL||'demo@example.com',...props}
-      return handler(req,res)
+    // Only this explicit page model is serialized to the Next.js hydration payload.
+    req.view=async(page,props={})=>{
+      req.coursePage={page,email,admin,needsVerification,active,until,monthly,enabled,
+        canQuery:!!pay?.query,support:env.SUPPORT_EMAIL||env.ADMIN_EMAIL,...props}
+      return (await renderer()).getRequestHandler()(req,res)
     }
     next()
   })
@@ -92,18 +106,18 @@ export function site(db,env,pay=alipay(env)){
     if(req.method==='GET')return res.redirect(res.locals.needsVerification?'/admin/verify':'/login?admin=1')
     return res.sendStatus(403)
   }
-  registerAuth(app,{db,env,demo,cookie,hash,token,limit,now})
+  registerAuth(app,{db,env,cookie,hash,token,limit,now})
   registerAdmin(app,{db,staff,limit,otp,factor,token,hash,cookie})
   registerPages(app,db,login,staff)
-  registerRefunds(app,{db,pay,demo,login,staff,limit})
-  registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,login})
+  registerRefunds(app,{db,pay,login,staff,limit})
+  registerCheckout(app,{db,pay,monthly,token,limit,login})
 
-  app.get('/content/:id/:num',handler)
-  app.post('/review/:id',staff,handler)
-  app.get('/status/:id',login,handler)
-  if(pay?.query)app.post('/refresh/:id',login,limit(sandbox?160:45,{keyGenerator:(_,res)=>res.locals.email}),handler)
+  app.get('/content/:id/:num',content)
+  app.post('/review/:id',staff,review)
+  app.get('/status/:id',login,status)
+  if(pay?.query)app.post('/refresh/:id',login,limit(45,{keyGenerator:(_,res)=>res.locals.email}),refresh)
   app.use((err,req,res,next)=>{
-    console.error(err.name,err.code||'',demo&&!sandbox?err.stack:'')
+    console.error(err.name,err.code||'')
     if(err.status===404)return res.sendStatus(404)
     res.status(500).send('暂时无法处理，请稍后重试或联系站点客服。')
   })
@@ -111,7 +125,7 @@ export function site(db,env,pay=alipay(env)){
 }
 if(import.meta.main){
   const env=process.env
-  if(env.DEMO==='1')throw Error('本机体验请使用 npm run demo 或 npm run sandbox')
+  await renderer()
   const db=await database(),pay=alipay(env)
   const app=site(db,env,pay)
   const server=app.listen(Number(env.PORT||3000),env.HOST||'127.0.0.1',()=>console.log(env.ORIGIN))

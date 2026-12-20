@@ -3,11 +3,6 @@ import {createHash} from 'node:crypto'
 
 // V1 is the existing schema. Keep it immutable when adding later migrations.
 const baseline=readFileSync(new URL('./schema.sql',import.meta.url),'utf8')
-const receipts=`CREATE TABLE IF NOT EXISTS receipts(
-  order_id CHAR(32) NOT NULL, trade_status VARCHAR(32) NOT NULL,
-  received BIGINT NOT NULL, first_credit TINYINT NOT NULL, deliveries INT DEFAULT 1,
-  PRIMARY KEY(order_id,trade_status), FOREIGN KEY(order_id) REFERENCES orders(id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 const columns={
   codes:'email digest expires attempts',sessions:'digest email expires',
   admin_events:'id occurred actor action target detail',admin_grants:'digest expires factor',
@@ -22,13 +17,13 @@ const columns={
 const primary={
   codes:'email',sessions:'digest',admin_events:'id',admin_grants:'digest',admin_totp:'email',
   courses:'id',lessons:'course,num',orders:'id',checkouts:'email,product',
-  payment_checks:'order_id',payment_events:'id',refunds:'id',receipts:'order_id,trade_status'
+  payment_checks:'order_id',payment_events:'id',refunds:'id'
 }
 const indexes={ops01_buyer:'email,created',ops01_recent:'created',ops01_state:'state,created'}
 const latest=2
 
 export async function schema(conn,prefix,action){
-  if(!/^(?:sandbox_|t[a-f0-9]{12}_)?$/.test(prefix)||!['migrate','verify','status','rollback'].includes(action))
+  if(!/^(?:t[a-f0-9]{12}_)?$/.test(prefix)||!['migrate','verify','status','rollback'].includes(action))
     throw Error('无效的数据库操作')
   const query=async(sql,...values)=>(await conn.query(sql,values))[0]
   const [server]=await query('SELECT VERSION() AS mysql,DATABASE() AS db,@@max_allowed_packet AS packet')
@@ -37,7 +32,7 @@ export async function schema(conn,prefix,action){
   if(server.packet<4*1024*1024)throw Error('max_allowed_packet 至少需要 4 MiB')
   const lock='zhiye:'+createHash('sha256').update(server.db.toLowerCase()+':'+prefix).digest('hex').slice(0,40)
   const history=prefix+'schema_migrations'
-  const tables={...columns,...(prefix?{receipts:'order_id trade_status received first_credit deliveries'}:{})}
+  const tables=columns
   const names=Object.keys(tables).map(name=>prefix+name)
   const metadata=async()=>query(`SELECT TABLE_NAME AS tbl,COLUMN_NAME AS col,COLLATION_NAME AS coll,
     EXTRA AS extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?)`,names)
@@ -54,7 +49,7 @@ export async function schema(conn,prefix,action){
     if(version===0&&action==='migrate'){
       // Old 5.7 tables may retain general_ci after a server upgrade. New foreign
       // keys must inherit their parent column collation, not the 8.0 default.
-      for(const ddl of [...baseline.split(';'),...(prefix?[receipts]:[])]){
+      for(const ddl of baseline.split(';')){
         if(!ddl.trim())continue
         // payment_events also joins orders even though it has no foreign key.
         const parent=ddl.includes('order_id CHAR')?'orders':ddl.includes('REFERENCES sessions')?'sessions':null

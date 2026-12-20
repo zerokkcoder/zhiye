@@ -1,41 +1,7 @@
 import { AlipaySdk } from 'alipay-sdk'
-import { readFileSync } from 'node:fs'
-import {parseEnv} from 'node:util'
 import {createPublicKey,createPrivateKey} from 'node:crypto'
 
-export function sandboxClient(){
-  const {APP_ID,ALIPAY_PUBLIC_KEY}=parseEnv(readFileSync('private/sandbox/config.env','utf8'))
-  if(!/^\d{16}$/.test(APP_ID||'')||!ALIPAY_PUBLIC_KEY)throw Error('请填写沙箱 APPID 和支付宝公钥')
-  const privateKey=readFileSync('private/sandbox/app-private.pem','ascii')
-  const pub=createPublicKey({key:Buffer.from(ALIPAY_PUBLIC_KEY,'base64'),type:'spki',format:'der'})
-  if(pub.asymmetricKeyType!=='rsa'||pub.equals(createPublicKey(createPrivateKey(privateKey))))
-    throw Error('请填写支付宝公钥，不能使用应用公钥')
-  return new AlipaySdk({appId:APP_ID,keyType:'PKCS8',privateKey,
-    alipayPublicKey:ALIPAY_PUBLIC_KEY,
-    gateway:'https://openapi-sandbox.dl.alipaydev.com/gateway.do'})
-}
-
-export function sandboxPay(client=sandboxClient,notifyUrl){
-  if(notifyUrl&&!/^https:\/\/[a-z0-9.-]+\/alipay\/notify$/.test(notifyUrl))throw Error('沙箱回调地址无效')
-  return {
-    sandbox:true,
-    notifyUrl,
-    ready(){try{client();return true}catch{return false}},
-    async create(id,amount,subject){
-      return precreate(client(),id,amount,subject,notifyUrl)
-    },
-    verify(body){
-      if(!notifyUrl||body.sign_type!=='RSA2'||!body.sign||!body.seller_id)return false
-      const sdk=client()
-      return body.app_id===sdk.config.appId && sdk.checkNotifySignV2(body)
-    },
-    query:id=>queryTrade(client(),id),
-    close:(id,tradeNo)=>closeTrade(client(),id,tradeNo),
-    ...refundGateway(client)
-  }
-}
-
-function refundGateway(client){
+export function refundGateway(client){
   const exec=(method,bizContent)=>client().exec(method,{bizContent},{validateSign:true})
   return {
     async refund(order,request){
@@ -67,7 +33,7 @@ async function queryTrade(sdk,id){
     gmt_payment:r.sendPayDate}
 }
 
-async function closeTrade(sdk,id,tradeNo){
+export async function closeTrade(sdk,id,tradeNo){
   const r=await sdk.exec('alipay.trade.close',{bizContent:{out_trade_no:id}},{validateSign:true})
   return r.code==='10000'&&r.outTradeNo===id&&r.tradeNo===tradeNo
 }
@@ -130,7 +96,7 @@ export async function audit(db,source,outcome,row={},gateway=null,after=row.stat
 }
 
 export async function notify(db, pay, body){
-  if(!pay || (pay.sandbox&&!['sandbox','test'].includes(db.mode)))return false
+  if(!pay)return false
   let verified=false
   try{verified=body&&Object.values(body).every(v=>typeof v==='string')&&pay.verify(body)}catch{}
   if(!verified){
@@ -153,7 +119,7 @@ export async function notify(db, pay, body){
         return false
       }
     }
-    return await settle(db,body,'notify',pay.sandbox===true)
+    return await settle(db,body,'notify')
   }
   catch(error){
     await audit(db,'notify','exception')
@@ -162,7 +128,7 @@ export async function notify(db, pay, body){
 }
 
 export async function refreshOrder(db,pay,id,email,source='manual'){
-  if(!pay?.query||!['test',pay.sandbox?'sandbox':'production'].includes(db.mode))return 'error'
+  if(!pay?.query)return 'error'
   const row=await db.get('SELECT id,state FROM orders WHERE id=? AND email=?',id,email)
   if(!row)return 'missing'
   if(!['pending','failed'].includes(row.state))return 'unchanged'
@@ -203,7 +169,7 @@ async function queryOrder(db,pay,row,source){
   return 'waiting'
 }
 
-async function settle(db,body,source,receipt=false){
+async function settle(db,body,source){
   return db.transaction(async tx=>{
     const row=await tx.get('SELECT * FROM orders WHERE id=? FOR UPDATE',body.out_trade_no??null)
     async function reject(reason){
@@ -240,9 +206,6 @@ async function settle(db,body,source,receipt=false){
       ?Date.parse(body.gmt_payment.replace(' ','T')+'+08:00')/1000:null
     await audit(tx,source,credit?'credited':after.state===row.state?'unchanged':'updated',
       row,body.trade_status,after.state,Number.isFinite(timestamp)?timestamp:null)
-    if(receipt)await tx.run(`INSERT INTO receipts(order_id,trade_status,received,first_credit)
-      VALUES(?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE deliveries=deliveries+1`,
-      row.id,body.trade_status,Number(credit))
     return true
   })
 }

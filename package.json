@@ -10,16 +10,17 @@
     "db:migrate": "node --env-file-if-exists=.env server/db.js migrate",
     "db:rollback": "node --env-file-if-exists=.env server/db.js rollback",
     "admin:setup": "node --env-file-if-exists=.env server/admin.js",
-    "build": "nuxt build",
-    "dev": "npm run build && npm run demo",
+    "build": "prisma generate && next build --webpack",
+    "dev": "node --env-file=.env server/index.js --dev",
     "start": "node --env-file-if-exists=.env server/index.js",
     "test": "node --env-file=.env --test --test-isolation=none test/site.test.js",
     "import": "node --env-file-if-exists=.env server/import.js",
-    "demo": "node --env-file=.env server/local.js demo",
-    "sandbox": "node --env-file=.env server/local.js sandbox",
-    "browser": "node --env-file=.env test/browser.js"
+    "browser": "node --env-file=.env test/browser.js",
+    "postinstall": "prisma generate"
   },
   "dependencies": {
+    "@prisma/adapter-mariadb": "7.10.1",
+    "@prisma/client": "7.10.1",
     "acorn": "^8.19.2",
     "alipay-sdk": "^4.14.0",
     "csv-parse": "^6.2.1",
@@ -27,16 +28,18 @@
     "express-rate-limit": "^8.7.6",
     "helmet": "^9.0.0",
     "mysql2": "^3.27.0",
+    "next": "16.5.3",
     "nodemailer": "^10.6.8",
-    "nuxt": "^4.5.2",
     "otpauth": "^9.6.0",
     "parse5": "^8.1.1",
     "qrcode": "^1.5.4",
-    "vue": "^3.5.48",
-    "vue-router": "^5.7.6"
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "playwright-core": "^1.66.1",
+    "prisma": "7.10.1",
+    "selfsigned": "^5.5.0",
     "smtp-server": "^3.22.1"
   }
 }

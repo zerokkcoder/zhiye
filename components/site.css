@@ -3,3 +3,13 @@ main{min-height:75vh;padding:34px 0 70px}.hero{display:flex;align-items:center;j
 .bar,.row{justify-content:space-between}input{background:white;border:1px solid #dde3ec;max-width:100%}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}.card,.panel,.list,iframe,.row{background:white;border:1px solid #e0e6ef;border-radius:18px;overflow:hidden}.card{transition:.2s}.card:hover{transform:translateY(-4px);box-shadow:0 15px 28px #23385711}.card img,.study img{display:block;width:100%}article{padding:20px 23px}.card h3{font-size:21px}.card p{min-height:48px;font-size:15px}.card .bar{border-top:1px solid #edf0f5;padding-top:14px;font-size:14px}.card strong{font-size:21px}.panel{max-width:620px;margin:6vh auto;padding:32px;overflow-wrap:anywhere}.panel a,footer a{text-decoration:underline}.panel input{margin:8px 0}.study{display:grid;grid-template-columns:300px 1fr;gap:24px;margin-top:28px}.list{padding:22px;align-self:start}.list a{display:block;margin:12px 0}.study img{border-radius:16px}iframe{width:100%;height:75vh}.row{padding:18px 24px;margin-bottom:12px;overflow-wrap:anywhere}.row p,footer{font-size:14px}footer{padding:24px 0;border-top:1px solid #dde3ec}
 @media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.hero,.row{align-items:stretch;flex-direction:column;gap:16px}.study{grid-template-columns:1fr}.identity{display:none}}
 @media(max-width:620px){nav{gap:12px;font-size:13px;flex-wrap:wrap;height:auto;padding:14px 0}.brand{font-size:19px;margin-right:0}.brand i{width:19px;height:21px;margin-left:5px}nav .btn,.plain{padding:7px}.cards{grid-template-columns:1fr}main{padding-top:14px}.bar{gap:8px}.bar input{width:47%;padding:8px;font-size:14px}h2{font-size:21px}aside{min-width:0}.panel{padding:18px}.row input{margin-bottom:8px}}
+
+.refund form{display:grid;gap:12px;min-width:0}
+.refund input{max-width:100%}
+.refund input[type=checkbox]{width:auto}
+
+.billing form{display:flex;flex-wrap:wrap;align-items:end;gap:16px}
+.billing label{display:grid;gap:6px;min-width:0}
+.billing input{min-width:0;max-width:100%}
+.billing p{overflow-wrap:anywhere;font-size:14px}
+[role=alert]{color:#ad301c}

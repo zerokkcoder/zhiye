@@ -15,7 +15,7 @@ function cents(input){
 }
 
 // Lock the order before its refund records. No gateway calls under a database lock.
-async function claim(db,id,body,admin,simulate){
+async function claim(db,id,body,admin){
   const {action}=body
   const ref=await db.get('SELECT order_id FROM refunds WHERE id=?',id)
   if(!ref)return
@@ -23,7 +23,7 @@ async function claim(db,id,body,admin,simulate){
     const order=await tx.get('SELECT * FROM orders WHERE id=? FOR UPDATE',ref.order_id)
     const r=await tx.get('SELECT *,UNIX_TIMESTAMP() AS clock FROM refunds WHERE id=? FOR UPDATE',id)
     if(r.lease_until>r.clock||String(r.attempts)!==body.version)return
-    if(action!=='reject'&&!simulate&&!order.provider_id)return
+    if(action!=='reject'&&!order.provider_id)return
     const initial=r.state==='requested'
     if(initial){
       if(order.state!=='paid')return
@@ -57,8 +57,7 @@ async function execute(db,pay,{order,r,action}){
   // An ambiguous response never creates another out_request_no.
   if(action!=='approve'){
     const prior=await pay.queryRefund(order,r)
-    const emptySandbox=pay.sandbox===true&&prior==='empty'
-    if(action==='query'||(prior!=='missing'&&!emptySandbox))return prior
+    if(action==='query'||prior!=='missing')return prior
   }
   await audit(db,'refund','submitting',order)
   const accepted=await pay.refund(order,r)
@@ -83,9 +82,8 @@ async function finish(db,{order,r},result){
   })
 }
 
-export function registerRefunds(app,{db,pay,demo,login,staff,limit}){
-  const simulate=demo&&!pay&&['demo','test'].includes(db.mode)
-  const available=simulate||(pay?.refund&&pay?.queryRefund&&['test',pay.sandbox?'sandbox':'production'].includes(db.mode))
+export function registerRefunds(app,{db,pay,login,staff,limit}){
+  const available=pay?.refund&&pay?.queryRefund
   app.post('/refund/:order',login,limit(30),async(req,res)=>{
     const reason=typeof req.body?.reason==='string'?req.body.reason.trim():''
     if(!reason||reason.length>240)return res.status(400).send('请填写退款原因，最多 240 字。')
@@ -105,11 +103,11 @@ export function registerRefunds(app,{db,pay,demo,login,staff,limit}){
   })
   app.post('/admin/refund/:id',staff,limit(60),async(req,res)=>{
     if(!available&&req.body?.action!=='reject')return res.status(503).send('退款渠道未配置')
-    const job=await claim(db,req.params.id,req.body||{},res.locals.email,simulate)
+    const job=await claim(db,req.params.id,req.body||{},res.locals.email)
     if(!job)return res.status(409).send('请检查金额、确认勾选或退回理由，并刷新核实最新进度。')
     if(!job.done){
       let result='error'
-      try{result=simulate?'success':await execute(db,pay,job)}catch{}
+      try{result=await execute(db,pay,job)}catch{}
       await finish(db,job,result)
     }
     res.redirect(303,'/admin#refunds')

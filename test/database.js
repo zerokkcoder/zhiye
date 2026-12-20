@@ -84,11 +84,11 @@ try{
   assert.deepEqual(await snapshot(),before)
   const app=name+'app',pass=await account(app)
   for(const grant of sql('grants'))await root.query(grant.replaceAll('zhiye_app',app).replaceAll('zhiye.',name+'.'))
-  const db=await database('production',{MYSQL_DATABASE:name,MYSQL_HOST:host,MYSQL_PORT:port,
+  const db=await database({MYSQL_DATABASE:name,MYSQL_HOST:host,MYSQL_PORT:port,
     MYSQL_USER:app,MYSQL_PASSWORD:pass})
   try{
     for(const q of ['CREATE TABLE forbidden(id INT)','DELETE FROM orders WHERE 0','UPDATE schema_migrations SET version=0 WHERE 0','DELETE FROM payment_events WHERE 0'])
-      await assert.rejects(db.run(q),{code:'ER_TABLEACCESS_DENIED_ERROR'})
+      await assert.rejects(db.run(q),error=>error.code==='P2010'&&/1142|denied/i.test(error.message))
     await db.run("INSERT INTO sessions VALUES('s','a@example.test',100)")
     const valid=()=>db.get('SELECT email FROM sessions WHERE expires>UNIX_TIMESTAMP()')
     await db.transaction(async tx=>{

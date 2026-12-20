@@ -45,16 +45,16 @@ async function reserve(db,{email,course,monthly,renewFrom,token,pay}){
       await tx.run("UPDATE orders SET state='pending' WHERE id=?",order.id)
     }
     const title=order.course?(await tx.get('SELECT title FROM courses WHERE id=?',order.course)).title:'全站月卡 · 30 天'
-    const lease=pay?slot.clock+60:0
+    const lease=slot.clock+60
     if(pay?.query)await tx.run(`INSERT INTO payment_checks(order_id,next_at) VALUES(?,?)
       ON DUPLICATE KEY UPDATE next_at=?,attempts=0,last_at=NULL,result=NULL`,order.id,lease,lease)
     await tx.run(`UPDATE checkouts SET order_id=?,qr=NULL,valid_until=?,lease_until=?
-      WHERE email=? AND product=?`,order.id,pay?0:slot.clock+900,lease,email,product)
+      WHERE email=? AND product=?`,order.id,0,lease,email,product)
     return {...order,title,lease}
   })
 }
 
-export function registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,login}){
+export function registerCheckout(app,{db,pay,monthly,token,limit,login}){
   const {run,get}=db
   app.post('/buy/:item',login,limit(20),async (req,res)=>{
     if(req.body?.channel!==undefined)return res.status(400).send('支付方式已更新，请返回课程页面使用支付宝当面付。')
@@ -111,11 +111,5 @@ export function registerCheckout(app,{db,demo,sandbox,pay,monthly,token,limit,lo
     const qr=pay&&!expired&&!failed&&!waiting?await QRCode.toDataURL(row.qr):null
     return req.view('checkout',{title:row.title||'全站月卡 · 30 天',id:row.id,amount:row.amount,
       qr,waiting,failed,expired,remaining:Math.max(0,row.remaining),item:row.course??'month'})
-  })
-
-  if(demo&&!sandbox)app.post('/simulate/:id',login,async (req,res)=>{
-    await run(`UPDATE orders o JOIN checkouts k ON k.order_id=o.id SET o.state='paid',o.paid=UNIX_TIMESTAMP()
-      WHERE o.id=? AND o.email=? AND o.state='pending' AND k.valid_until>UNIX_TIMESTAMP()`,req.params.id,res.locals.email)
-    res.redirect('/mine')
   })
 }
