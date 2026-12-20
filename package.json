@@ -15,6 +15,7 @@
     "start": "node --env-file-if-exists=.env --import ./server/preflight.js ./node_modules/next/dist/bin/next start -H 127.0.0.1",
     "test": "node --env-file=.env --test --test-isolation=none test/site.test.js",
     "course:new": "node studio/create.js",
+    "course:test": "node --env-file=.env test/course.js",
     "course:check": "node server/import.js --check",
     "import": "node --env-file-if-exists=.env server/import.js",
     "browser": "node --env-file=.env test/browser.js",
