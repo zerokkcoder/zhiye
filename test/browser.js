@@ -1,6 +1,6 @@
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
-import {closeRenderer} from '../server/index.js'
+import {closeRenderer} from './http.js'
 import {fixtures,database} from './fixtures.js'
 import {notify} from '../server/payment.js'
 import {submit} from '../server/import.js'

@@ -1,2 +1,4 @@
 export {Terms as default} from '../components/Courses'
-export {getServerSideProps} from '../server/pages'
+import {page} from '../server/http.js'
+
+export const getServerSideProps=page('terms')

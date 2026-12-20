@@ -4,7 +4,7 @@
 
 ## 技术结构
 
-Next.js 16 Pages Router、React 19、Prisma 7 和 MySQL 构成一个全栈站点。Node.js 24.12 以上，单进程、同源部署。Express 5 作为 Next.js 自定义服务器处理登录、鉴权、表单、课件、支付回调和补单。运行入口是 `server/index.js`，直接执行 `next start` 会绕过自定义服务器，无法使用这些功能。
+Next.js 16 Pages Router、React 19、Prisma 7 和 MySQL 构成一个全栈站点。Node.js 24.12 以上，单进程、同源部署。原生 Next.js 页面通过 getServerSideProps 加载数据，表单、课件和支付通知使用 pages/api。next.config.mjs 保留原有地址。instrumentation.js 在 Node 进程初始化时校验配置、建立 Prisma 实例并按开关启动补单。npm start 预读 .env 的 PORT，通过 server/preflight.js 校验配置后调用 next start，固定监听 127.0.0.1。
 
 | 位置 | 用途 |
 | --- | --- |
@@ -33,6 +33,13 @@ npm start
 Prisma Client 处理业务模型和事务。需显式行锁、条件更新或聚合查询的逻辑通过 Prisma 参数化 SQL 执行。版本迁移保留原来的 SQL 基线与 V2 索引，mysql2 仅负责迁移锁、结构检查和测试维护。不要在现有库执行 prisma db push 或 migrate reset，以免破坏生成列或交易数据。
 
 从上一版本升级时，在新目录安装、构建并核对 `db:status`。已是 V2 的库无需改表。迁移至 Next.js 后将代理静态资源路径调整为 `/_next/static/`，再切换进程。需回退时恢复前一版代码、依赖、构建产物和代理配置，数据库保持 V2。
+
+## 配置与入口隔离
+
+- ORIGIN 填规范 HTTPS 源，禁止路径、尾斜杠和查询参数。PROXY=1 仅接受回环地址上的一层代理。Nginx 必须覆盖 Host、X-Forwarded-Host 为站点域名，X-Forwarded-Proto 为 https，X-Forwarded-For 为单个真实客户端 IP，不能追加来访头。PROXY=0 按直连地址限流，忽略转发头。开发命令默认端口 3000，可用 `npm run dev -- -p 3210` 指定。
+- 浏览器写入操作要求 Origin 与配置完全一致。后台读取、审核和退款需要管理员会话及有效的验证器授权。单进程限流窗口为 10 分钟，进程重启会清空计数，验证码尝试和 TOTP 锁定仍在 MySQL 中校验。
+- PAYMENT 只接受 off 或 alipay，未填写时默认关闭。PAYMENT_RECOVERY 仅允许 on 或 off。收款开启后使用正式 HTTPS 域名、16 位应用 ID、不同的 RSA2 应用私钥和支付宝公钥。通知地址自动拼接为 `ORIGIN/alipay/notify`，无需额外配置。若已有 ALIPAY_NOTIFY_URL，必须完全一致。支付关闭时拒绝通知和新收款，也不启动补单。
+- 支付通知只接受 POST 表单，独立验签，不读取浏览器会话。禁止代理缓存动态页面、接口和通知。生产构建后若修改 .env，请重启服务。
 
 ## 本机验收
 
@@ -163,7 +170,7 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 发布前确认 Node 进程与反向代理端口一致。
 
 - 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci --include=dev` 和 `npm run build`。保留项目入口、运行依赖和 .next 目录，构建成功后再切换版本。使用独立的生产库，先执行上文所述数据库迁移，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
-- `npm start` 启动正式应用，反向代理转发到 127.0.0.1:3000。保留 Host，设置 X-Forwarded-Proto，覆盖 X-Forwarded-For 为真实客户端 IP。PROXY=1 对应单层受信代理。ORIGIN 填完整 HTTPS 源，末尾不带斜杠。禁止公开项目根目录、.env、private、data 和课程文件。用进程管理器保持服务运行。
+- `npm start` 启动正式应用，反向代理转发到 127.0.0.1 上的 PORT 端口。保留 Host，覆盖 X-Forwarded-Host，设置 X-Forwarded-Proto，覆盖 X-Forwarded-For 为真实客户端 IP。PROXY=1 对应单层受信代理。ORIGIN 填完整 HTTPS 源，末尾不带斜杠。禁止公开项目根目录、.env、private、data 和课程文件。用进程管理器保持服务运行。
 - 正式课程用 `npm run import -- ./private/课程目录` 提交。定价和审核均需人工确认。上线前完善运营主体、备案信息、隐私政策、售后与退款规则和客服联系方式，并核实所需许可。
 - 支付默认关闭。按 [支付宝官方 SDK](https://github.com/alipay/alipay-sdk-nodejs-all) 的普通公钥模式设置当面付应用。正式站使用环境变量 ALIPAY_PRIVATE_KEY（生成应用公钥时配套的 PKCS8 应用私钥）和 ALIPAY_PUBLIC_KEY（支付宝开放平台提供的支付宝公钥）。两项均粘贴单行 Base64 正文，去除 PEM 首尾标记和换行。不要将应用公钥填入支付宝公钥一栏。限制 .env 为应用账号可读，不要随源码发布。PAYMENT=alipay 后重启。服务端调用 alipay.trade.precreate，异步地址为 ORIGIN 加 /alipay/notify，需要公网 HTTPS 接收表单 POST。使用支付宝扫码，订单在验签、应用 ID、交易归属、金额及状态校验成功后开通。每次续费手动付款，无自动扣款协议。
 - 正式结算页优先等异步通知，每 3 秒查询本地订单。15 秒后仍未确认时，服务端调用支付宝查单，后续间隔至少 30 秒。页面轮询约 15 分钟后停止。关闭页面后，登录「我的学习」可对本人未确认的订单点击「重新查单」。若仍未确认，请凭订单号联系售后，避免重复付款。

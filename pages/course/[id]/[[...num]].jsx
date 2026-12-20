@@ -1,2 +1,5 @@
 export {Detail as default} from '../../../components/Courses'
-export {getServerSideProps} from '../../../server/pages'
+import {page} from '../../../server/http.js'
+import {detail} from '../../../server/pages.js'
+
+export const getServerSideProps=page('detail',detail)

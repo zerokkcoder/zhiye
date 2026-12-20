@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {database,fixtures} from './fixtures.js'
-import {site,closeRenderer} from '../server/index.js'
+import {site,closeRenderer} from './http.js'
 import {submit} from '../server/import.js'
 import {alipay,notify,expiry,refundGateway,closeTrade,refreshOrder} from '../server/payment.js'
 import {once} from 'node:events'
@@ -17,19 +17,62 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareLesson} from '../server/lesson.js'
 
+import {configure} from '../server/runtime.js'
+import {clientIP} from '../server/http.js'
+
 test.after(closeRenderer)
+
+test('OPS-02 拒绝错误域名、回调、支付开关和不可信代理',()=>{
+ const env={ORIGIN:'https://courses.shiye.cn',ADMIN_EMAIL:'user@example.test',MAIL_FROM:'from@example.test',SMTP_URL:'smtp://localhost',PROXY:'1'}
+ for(const bad of [{PROXY:'2'},{PROXY:'true'},{PAYMENT:'enabled'},{PAYMENT_RECOVERY:'yes'},
+   {ORIGIN:env.ORIGIN+'/'},{ORIGIN:'http://courses.shiye.cn'},{ORIGIN:'https://x@courses.shiye.cn'},
+   {ALIPAY_NOTIFY_URL:env.ORIGIN+'/login'},{ALIPAY_NOTIFY_URL:'https://evil.test/alipay/notify'},
+   {PAYMENT:'alipay'},{HOST:'0.0.0.0'},{PORT:'65536'}])assert.throws(()=>configure({...env,...bad}))
+ const config=configure(env)
+ const headers={host:config.host,'x-forwarded-for':'192.0.2.7','x-forwarded-proto':'https'}
+ const check=(overrides,remoteAddress='127.0.0.1')=>clientIP({headers:{...headers,...overrides},socket:{remoteAddress}},config)
+ assert.equal(check({}),'192.0.2.7')
+ assert.throws(()=>check({},'192.0.2.1'))
+ for(const bad of [{host:'evil.test'},{'x-forwarded-host':'evil.test'},{'x-forwarded-proto':'http'},
+   {'x-forwarded-for':'192.0.2.7, 127.0.0.1'}])assert.throws(()=>check(bad))
+})
+
+test('OPS-02 通知独立验签，浏览器操作要求同源和对应权限',async t=>{
+ const db=await database()
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const base='http://127.0.0.1:'+server.address().port
+ let verified=0
+ const session=fixtures(db,server,base,{verify:body=>{verified++;return body.sign==='valid'}})
+ const cookie=await session('student@example.com')
+ const post=(path,data,headers={})=>fetch(base+path,{method:'POST',headers,body:new URLSearchParams(data),redirect:'manual'})
+ for(const url of ['/logout','/api/logout','/login','/admin/verify','/review/1','/api/review/1'])
+   assert.equal((await post(url,{},{cookie,origin:'https://other.test'})).status,403,url)
+ assert.equal((await post('/api/review/1',{},{cookie,origin:base})).status,403)
+ const url='/alipay/notify'
+ const body={sign:'valid',out_trade_no:'ops',trade_no:'tx-ops',total_amount:'19.00',trade_status:'TRADE_SUCCESS'}
+ await db.run("INSERT INTO orders(id,email,amount,created) VALUES('ops','student@example.com',1900,UNIX_TIMESTAMP())")
+ assert.equal(await (await post('/api'+url,body)).text(),'failure')
+ assert.equal(await (await post(url,'sign=valid&sign=invalid')).text(),'failure')
+ assert.equal(verified,0)
+ assert.equal(await (await post(url,{...body,sign:'bad'},{cookie})).text(),'failure')
+ assert.equal(verified,1)
+ assert.equal(await (await post(url,body)).text(),'success')
+ assert.equal((await db.get("SELECT state FROM orders WHERE id='ops'")).state,'paid')
+})
 
 test('使用 .env 配置和正式表只读检查 Next.js 入口',async t=>{
  const db=await configuredDatabase()
  t.after(()=>db.close())
  const app=site(db,process.env)
- const server=app.listen(0,'127.0.0.1')
+ const server=createServer(app).listen(0,'127.0.0.1')
  await once(server,'listening')
  t.after(()=>server.close())
  const origin=process.env.ORIGIN
  const visit=(path,method='GET')=>new Promise((resolve,reject)=>{
    request({host:'127.0.0.1',port:server.address().port,path,method,
-     headers:{host:new URL(origin).host,origin}},res=>{
+     headers:{host:new URL(origin).host,origin,'x-forwarded-proto':'https','x-forwarded-for':'127.0.0.1'}},res=>{
        let html=''
        res.setEncoding('utf8')
        res.on('data',chunk=>html+=chunk)
@@ -55,10 +98,12 @@ test('正式当面付从环境变量读取密钥并拒绝应用公钥和错误�
  const app=generateKeyPairSync('rsa',{modulusLength:2048})
  const gateway=generateKeyPairSync('rsa',{modulusLength:2048})
  const encode=(key,type)=>key.export({format:'der',type}).toString('base64')
- const env={PAYMENT:'alipay',ORIGIN:'https://example.test',ALIPAY_APP_ID:'1234567890123456',
+ const env={PAYMENT:'alipay',ORIGIN:'https://courses.shiye.cn',ALIPAY_APP_ID:'1234567890123456',
    ALIPAY_SELLER_ID:'2088000000000000',ALIPAY_PRIVATE_KEY:encode(app.privateKey,'pkcs8'),
    ALIPAY_PUBLIC_KEY:encode(gateway.publicKey,'spki')}
  assert.equal(alipay({PAYMENT:'off'}),null)
+ for(const host of ['127.0.0.1','localhost','courses.example.com','site.test'])
+   assert.throws(()=>alipay({...env,ORIGIN:'https://'+host}),/域名/)
  for(const key of ['ALIPAY_PRIVATE_KEY','ALIPAY_PUBLIC_KEY']){
    for(const value of ['',undefined,'/tmp/key.pem'])assert.throws(()=>alipay({...env,[key]:value}),/Base64/)
  }
@@ -600,7 +645,8 @@ test('PAY-04 离线补查并发互斥，失败限次退避，重启不重置进�
    calls++
    return {out_trade_no:id,trade_no:'tx-'+id,total_amount:'19.00',trade_status:'TRADE_SUCCESS'}
  }
- startRecovery(server,db,pay,{})
+ const stop=startRecovery(db,pay,{})
+ server.once('close',stop)
  server.listen(0,'127.0.0.1')
  for(let i=0;i<100&&(await job('new')).result!=='checked';i++)await new Promise(r=>setTimeout(r,30))
  assert.equal((await job('new')).result,'checked')

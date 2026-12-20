@@ -1,3 +1,6 @@
+import {token} from './runtime.js'
+import {redirect,reject} from './http.js'
+import {refreshOrder} from './payment.js'
 import QRCode from 'qrcode'
 import {expiry} from './payment.js'
 
@@ -54,62 +57,60 @@ async function reserve(db,{email,course,monthly,renewFrom,token,pay}){
   })
 }
 
-export function registerCheckout(app,{db,pay,monthly,token,limit,login}){
+export async function buy({db,pay,monthly,body,params,res,viewer}){
   const {run,get}=db
-  app.post('/buy/:item',login,limit(20),async (req,res)=>{
-    if(req.body?.channel!==undefined)return res.status(400).send('支付方式已更新，请返回课程页面使用支付宝当面付。')
-    if(!res.locals.enabled)return res.status(503).send('收款暂未开通')
-    const item=req.params.item
-    if(item!=='month'&&!/^[1-9]\d*$/.test(item))return res.sendStatus(404)
-    const course=item==='month'?null:await get("SELECT id,slug FROM courses WHERE id=? AND status='live'",item)
-    if(course===undefined||course&&req.services.viewer.owned.has(course.slug))return res.sendStatus(409)
-    if(pay?.query){
-      const previous=await get(`SELECT o.id FROM checkouts k JOIN orders o ON o.id=k.order_id
-        WHERE k.email=? AND k.product=? AND o.state IN ('pending','failed')
-        AND k.lease_until<=UNIX_TIMESTAMP() AND k.valid_until<=UNIX_TIMESTAMP()`,
-        res.locals.email,course?'course:'+course.slug:'month')
-      if(previous){
-        const gateway=await req.services.refresh(previous.id,res.locals.email,'retry').catch(()=>'error')
-        if(gateway==='error'||gateway==='waiting')return res.redirect(303,'/checkout/'+previous.id)
-        if(gateway==='checked'||gateway==='unchanged')return res.redirect(303,'/mine')
-      }
+  if(body?.channel!==undefined)return reject(400,'支付方式已更新，请返回课程页面使用支付宝当面付。')
+  if(!pay)return reject(503,'收款暂未开通')
+  const item=params.item
+  if(item!=='month'&&!/^[1-9]\d*$/.test(item))return reject(404)
+  const course=item==='month'?null:await get("SELECT id,slug FROM courses WHERE id=? AND status='live'",item)
+  if(course===undefined||course&&viewer.owned.has(course.slug))return reject(409)
+  if(pay?.query){
+    const previous=await get(`SELECT o.id FROM checkouts k JOIN orders o ON o.id=k.order_id
+      WHERE k.email=? AND k.product=? AND o.state IN ('pending','failed')
+      AND k.lease_until<=UNIX_TIMESTAMP() AND k.valid_until<=UNIX_TIMESTAMP()`,
+      viewer.email,course?'course:'+course.slug:'month')
+    if(previous){
+      const gateway=await refreshOrder(db,pay,previous.id,viewer.email,'retry').catch(()=>'error')
+      if(gateway==='error'||gateway==='waiting')return res.redirect(303,'/checkout/'+previous.id)
+      if(gateway==='checked'||gateway==='unchanged')return res.redirect(303,'/mine')
     }
-    const order=await reserve(db,{email:res.locals.email,course,monthly,
-      renewFrom:req.body?.renewFrom??'0',token,pay})
-    if(order.conflict)return res.sendStatus(409)
-    if(order.stale)return res.redirect(303,'/mine')
+  }
+  const order=await reserve(db,{email:viewer.email,course,monthly,
+    renewFrom:body?.renewFrom??'0',token,pay})
+  if(order.conflict)return reject(409)
+  if(order.stale)return res.redirect(303,'/mine')
 
-    // Only the lease owner calls the gateway. Retries use the same out_trade_no.
-    if(order.lease){
-      let qr
-      try{qr=await pay.create(order.id,order.amount,order.title)}
-      catch{
-        await db.transaction(async tx=>{
-          const released=await tx.run('UPDATE checkouts SET lease_until=0 WHERE order_id=? AND lease_until=?',order.id,order.lease)
-          if(released.affectedRows)await tx.run(`UPDATE orders SET state='failed'
-            WHERE id=? AND state='pending' AND provider_id IS NULL`,order.id)
-        })
-        return res.status(502).send('暂时无法生成付款码。已付款请在我的学习中查单，未付款可返回重试原订单。')
-      }
-      await run(`UPDATE checkouts SET qr=?,valid_until=UNIX_TIMESTAMP()+900,lease_until=0
-        WHERE order_id=? AND lease_until=?`,qr,order.id,order.lease)
+  // Only the lease owner calls the gateway. Retries use the same out_trade_no.
+  if(order.lease){
+    let qr
+    try{qr=await pay.create(order.id,order.amount,order.title)}
+    catch{
+      await db.transaction(async tx=>{
+        const released=await tx.run('UPDATE checkouts SET lease_until=0 WHERE order_id=? AND lease_until=?',order.id,order.lease)
+        if(released.affectedRows)await tx.run(`UPDATE orders SET state='failed'
+          WHERE id=? AND state='pending' AND provider_id IS NULL`,order.id)
+      })
+      return reject(502,'暂时无法生成付款码。已付款请在我的学习中查单，未付款可返回重试原订单。')
     }
-    res.redirect(303,'/checkout/'+order.id)
-  })
+    await run(`UPDATE checkouts SET qr=?,valid_until=UNIX_TIMESTAMP()+900,lease_until=0
+      WHERE order_id=? AND lease_until=?`,qr,order.id,order.lease)
+  }
+  res.redirect(303,'/checkout/'+order.id)
+}
 
-  app.get('/checkout/:id',login,async(req,res)=>{
-    const row=await get(`SELECT o.id,o.state,o.amount,o.course,c.title,k.qr,
-      k.valid_until-UNIX_TIMESTAMP() AS remaining,k.lease_until>UNIX_TIMESTAMP() AS preparing
-      FROM orders o JOIN checkouts k ON k.order_id=o.id LEFT JOIN courses c ON c.id=o.course
-      WHERE o.id=? AND o.email=?`,req.params.id,res.locals.email)
-    if(!row)return res.sendStatus(404)
-    if(!['pending','failed'].includes(row.state))return res.redirect('/mine')
-    if(!res.locals.enabled)return res.status(503).send('收款暂未开通')
-    const waiting=!!row.preparing
-    const failed=row.state==='failed'||(!waiting&&!row.qr&&!!pay)
-    const expired=!failed&&!waiting&&row.remaining<=0
-    const qr=pay&&!expired&&!failed&&!waiting?await QRCode.toDataURL(row.qr):null
-    return req.view('checkout',{title:row.title||'全站月卡 · 30 天',id:row.id,amount:row.amount,
-      qr,waiting,failed,expired,remaining:Math.max(0,row.remaining),item:row.course??'month'})
-  })
+export async function checkout({db,pay,params,viewer}){
+  const row=await db.get(`SELECT o.id,o.state,o.amount,o.course,c.title,k.qr,
+    k.valid_until-UNIX_TIMESTAMP() AS remaining,k.lease_until>UNIX_TIMESTAMP() AS preparing
+    FROM orders o JOIN checkouts k ON k.order_id=o.id LEFT JOIN courses c ON c.id=o.course
+    WHERE o.id=? AND o.email=?`,params.id,viewer.email)
+  if(!row)return reject(404)
+  if(!['pending','failed'].includes(row.state))return redirect('/mine')
+  if(!pay)return reject(503,'收款暂未开通')
+  const waiting=!!row.preparing
+  const failed=row.state==='failed'||(!waiting&&!row.qr&&!!pay)
+  const expired=!failed&&!waiting&&row.remaining<=0
+  const qr=pay&&!expired&&!failed&&!waiting?await QRCode.toDataURL(row.qr):null
+  return {title:row.title||'全站月卡 · 30 天',id:row.id,amount:row.amount,
+    qr,waiting,failed,expired,remaining:Math.max(0,row.remaining),item:row.course??'month'}
 }

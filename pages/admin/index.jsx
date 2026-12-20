@@ -1,7 +1,5 @@
 export {Admin as default} from '../../components/Admin'
-import {dashboard} from '../../server/pages'
+import {page} from '../../server/http.js'
+import {dashboard} from '../../server/pages.js'
 
-export async function getServerSideProps(ctx){
-  if(ctx.req.coursePage?.page!=='admin')return {notFound:true}
-  return {props:{site:{...ctx.req.coursePage,...await dashboard(ctx)}}}
-}
+export const getServerSideProps=page('admin',dashboard,'staff')

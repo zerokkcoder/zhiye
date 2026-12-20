@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 
 // V1 is the existing schema. Keep it immutable when adding later migrations.
-const baseline=readFileSync(new URL('./schema.sql',import.meta.url),'utf8')
+const baseline=readFileSync('server/schema.sql','utf8')
 const columns={
   codes:'email digest expires attempts',sessions:'digest email expires',
   admin_events:'id occurred actor action target detail',admin_grants:'digest expires factor',

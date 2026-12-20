@@ -1,3 +1,4 @@
+import {reject} from './http.js'
 import {randomBytes} from 'node:crypto'
 import {audit} from './payment.js'
 import {recordAdmin} from './admin.js'
@@ -82,34 +83,33 @@ async function finish(db,{order,r},result){
   })
 }
 
-export function registerRefunds(app,{db,pay,login,staff,limit}){
+export async function refund({db,params,viewer,body,res}){
+  const reason=typeof body?.reason==='string'?body.reason.trim():''
+  if(!reason||reason.length>240)return reject(400,'请填写退款原因，最多 240 字。')
+  const ok=await db.transaction(async tx=>{
+    const order=await tx.get("SELECT * FROM orders WHERE id=? AND email=? AND state='paid' FOR UPDATE",
+      params.order,viewer.email)
+    if(!order)return false
+    const sum=await totals(tx,order.id)
+    if(sum.active||String(sum.revision)!==body.version||sum.returned>=order.amount)return false
+    await tx.run(`INSERT INTO refunds(id,order_id,reason,created,updated)
+      VALUES(?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())`,randomBytes(16).toString('hex'),order.id,reason)
+    await audit(tx,'refund','requested',order)
+    return true
+  })
+  if(!ok)return reject(409,'订单无法申请或已有申请，请返回我的学习刷新。')
+  res.redirect(303,'/mine')
+}
+
+export async function reviewRefund({db,pay,params,viewer,body,res}){
   const available=pay?.refund&&pay?.queryRefund
-  app.post('/refund/:order',login,limit(30),async(req,res)=>{
-    const reason=typeof req.body?.reason==='string'?req.body.reason.trim():''
-    if(!reason||reason.length>240)return res.status(400).send('请填写退款原因，最多 240 字。')
-    const ok=await db.transaction(async tx=>{
-      const order=await tx.get("SELECT * FROM orders WHERE id=? AND email=? AND state='paid' FOR UPDATE",
-        req.params.order,res.locals.email)
-      if(!order)return false
-      const sum=await totals(tx,order.id)
-      if(sum.active||String(sum.revision)!==req.body.version||sum.returned>=order.amount)return false
-      await tx.run(`INSERT INTO refunds(id,order_id,reason,created,updated)
-        VALUES(?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())`,randomBytes(16).toString('hex'),order.id,reason)
-      await audit(tx,'refund','requested',order)
-      return true
-    })
-    if(!ok)return res.status(409).send('订单无法申请或已有申请，请返回我的学习刷新。')
-    res.redirect(303,'/mine')
-  })
-  app.post('/admin/refund/:id',staff,limit(60),async(req,res)=>{
-    if(!available&&req.body?.action!=='reject')return res.status(503).send('退款渠道未配置')
-    const job=await claim(db,req.params.id,req.body||{},res.locals.email)
-    if(!job)return res.status(409).send('请检查金额、确认勾选或退回理由，并刷新核实最新进度。')
-    if(!job.done){
-      let result='error'
-      try{result=await execute(db,pay,job)}catch{}
-      await finish(db,job,result)
-    }
-    res.redirect(303,'/admin#refunds')
-  })
+  if(!available&&body?.action!=='reject')return reject(503,'退款渠道未配置')
+  const job=await claim(db,params.id,body||{},viewer.email)
+  if(!job)return reject(409,'请检查金额、确认勾选或退回理由，并刷新核实最新进度。')
+  if(!job.done){
+    let result='error'
+    try{result=await execute(db,pay,job)}catch{}
+    await finish(db,job,result)
+  }
+  res.redirect(303,'/admin#refunds')
 }

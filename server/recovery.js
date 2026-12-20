@@ -31,10 +31,9 @@ export async function recoverOrders(db,pay){
   }
 }
 
-export function startRecovery(server,db,pay,env){
+export function startRecovery(db,pay,env){
   if(!pay?.query||env.PAYMENT_RECOVERY==='off')return
   let timer,stopped=false,initialized=false
-  server.once('close',()=>{stopped=true;clearTimeout(timer)})
   async function tick(){
     try{
       if(!initialized){
@@ -45,5 +44,6 @@ export function startRecovery(server,db,pay,env){
     }catch{console.error('后台补单任务异常，请检查数据库连接及表权限')}
     if(!stopped)timer=setTimeout(tick,15000).unref()
   }
-  server.once('listening',tick)
+  void tick()
+  return ()=>{stopped=true;clearTimeout(timer)}
 }

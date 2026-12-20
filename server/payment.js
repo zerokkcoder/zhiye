@@ -1,3 +1,4 @@
+import {originFor} from './config.js'
 import { AlipaySdk } from 'alipay-sdk'
 import {createPublicKey,createPrivateKey} from 'node:crypto'
 
@@ -50,7 +51,9 @@ async function precreate(sdk,id,amount,subject,notifyUrl){
 }
 
 export function alipay(env) {
-  if(env.PAYMENT !== 'alipay') return null
+  if((env.PAYMENT??'off')==='off')return null
+  if(env.PAYMENT!=='alipay')throw Error('PAYMENT 只允许 off 或 alipay')
+  const callback=originFor(env).origin+'/alipay/notify'
   const seller=env.ALIPAY_SELLER_ID?.trim()
   if(!/^\d{16}$/.test(env.ALIPAY_APP_ID||'') || !env.ORIGIN?.startsWith('https://'))
     throw Error('检查支付宝应用 ID 和 HTTPS 域名')
@@ -78,7 +81,7 @@ export function alipay(env) {
     close:(id,tradeNo)=>closeTrade(sdk,id,tradeNo),
     ...refundGateway(()=>sdk),
     async create(id, amount, subject){
-      return precreate(sdk,id,amount,subject,env.ORIGIN+'/alipay/notify')
+      return precreate(sdk,id,amount,subject,callback)
     },
     confirmByQuery:!seller,
     verify(body){

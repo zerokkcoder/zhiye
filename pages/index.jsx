@@ -1,7 +1,5 @@
 export {Catalog as default} from '../components/Courses'
-import {catalog} from '../server/pages'
+import {page} from '../server/http.js'
+import {catalog} from '../server/pages.js'
 
-export async function getServerSideProps(ctx){
-  if(ctx.req.coursePage?.page!=='home')return {notFound:true}
-  return {props:{site:{...ctx.req.coursePage,...await catalog(ctx)}}}
-}
+export const getServerSideProps=page('home',catalog)

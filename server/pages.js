@@ -1,3 +1,5 @@
+import {reject} from './http.js'
+
 const select={id:true,slug:true,title:true,category:true,intro:true,price:true,art:true,status:true}
 // A QR deadline only changes presentation. Payment can still arrive afterwards.
 const orders=`SELECT o.id,o.email,o.amount,o.created,c.title,k.order_id IS NOT NULL AS linked,
@@ -12,21 +14,15 @@ const orders=`SELECT o.id,o.email,o.amount,o.created,c.title,k.order_id IS NOT N
   END AS state
   FROM orders o LEFT JOIN courses c ON c.id=o.course LEFT JOIN checkouts k ON k.order_id=o.id`
 
-export function getServerSideProps({req,res}){
-  res.setHeader('Cache-Control','private, no-store')
-  if(!req.coursePage)return {notFound:true}
-  return {props:{site:req.coursePage}}
-}
-
-export async function catalog({req}){
-  const {prisma}=req.services.db
+export async function catalog({db,viewer}){
+  const {prisma}=db
   const courses=await prisma.course.findMany({select,where:{status:'live'},orderBy:{id:'desc'}})
-  return {courses:courses.map(req.services.viewer.present)}
+  return {courses:courses.map(viewer.present)}
 }
 
-export async function library({req}){
-  const {prisma,all}=req.services.db
-  const {email,access,present}=req.services.viewer
+export async function library({db,viewer}){
+  const {prisma,all}=db
+  const {email,access,present}=viewer
   const history=await all(orders+' WHERE o.email=? ORDER BY o.created DESC',email)
   const courses=(await prisma.course.findMany({select,where:{status:{in:['live','offline']}},orderBy:[{status:'asc'},{id:'desc'}]}))
     .filter(access).filter((c,i,a)=>a.findIndex(x=>x.slug===c.slug)===i).map(present)
@@ -35,8 +31,8 @@ export async function library({req}){
   return {orders:history,courses,requests}
 }
 
-export async function dashboard({req}){
-  const {prisma,all}=req.services.db
+export async function dashboard({db,viewer}){
+  const {prisma,all}=db
   return {
     today:new Date(Date.now()+28800000).toISOString().slice(0,10),
     requests:await all(`SELECT r.id,r.order_id,r.state,r.amount,r.reason,r.note,r.created,r.attempts,
@@ -53,39 +49,34 @@ export async function dashboard({req}){
   }
 }
 
-export function registerPages(app,db,login,staff){
-  const {prisma}=db
-  app.get('/',req=>req.view('home'))
-  app.get('/terms',req=>req.view('terms'))
-  app.get('/mine',login,req=>req.view('mine'))
-  app.get('/admin',staff,req=>req.view('admin'))
-  app.get('/admin/payments/:day',staff,async(req,res)=>{
-    const day=req.params.day
-    const start=Date.parse(day+'T00:00:00+08:00')/1000
-    if(!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isFinite(start)||
-      new Date((start+28800)*1000).toISOString().slice(0,10)!==day)return res.sendStatus(400)
-    const report=await db.transaction(async tx=>{
-      const sales=await tx.all(`SELECT o.id,o.amount,o.provider_id,o.state FROM orders o
-        LEFT JOIN payment_events e ON e.order_id=o.id AND e.payment_time IS NOT NULL
-        WHERE o.paid IS NOT NULL AND COALESCE(e.payment_time,o.paid)>=?
-        AND COALESCE(e.payment_time,o.paid)<? ORDER BY o.id`,start,start+86400)
-      const events=await tx.all(`SELECT occurred,order_id,source,gateway,outcome,prior_state,final_state
-        FROM payment_events WHERE occurred>=? AND occurred<? ORDER BY occurred DESC,id DESC`,start,start+86400)
-      return {sales,events}
-    })
-    res.json(report)
+export async function payments({db,params,res}){
+  const day=params.day
+  const start=Date.parse(day+'T00:00:00+08:00')/1000
+  if(!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isFinite(start)||
+    new Date((start+28800)*1000).toISOString().slice(0,10)!==day)return reject(400)
+  const report=await db.transaction(async tx=>{
+    const sales=await tx.all(`SELECT o.id,o.amount,o.provider_id,o.state FROM orders o
+      LEFT JOIN payment_events e ON e.order_id=o.id AND e.payment_time IS NOT NULL
+      WHERE o.paid IS NOT NULL AND COALESCE(e.payment_time,o.paid)>=?
+      AND COALESCE(e.payment_time,o.paid)<? ORDER BY o.id`,start,start+86400)
+    const events=await tx.all(`SELECT occurred,order_id,source,gateway,outcome,prior_state,final_state
+      FROM payment_events WHERE occurred>=? AND occurred<? ORDER BY occurred DESC,id DESC`,start,start+86400)
+    return {sales,events}
   })
-  app.get('/course/:id{/:num}',async(req,res)=>{
-    const {visible,access,present}=req.services.viewer
-    if(!/^[1-9]\d*$/.test(req.params.id)||Number(req.params.id)>2147483647)return res.sendStatus(404)
-    const c=await prisma.course.findUnique({select,where:{id:Number(req.params.id)}})
-    if(!visible(c))return res.sendStatus(404)
-    const lessons=await prisma.lesson.findMany({where:{course:c.id},select:{num:true,title:true},orderBy:{num:'asc'}})
-    const num=Number(req.params.num||0)
-    if(req.params.num){
-      if(!Number.isInteger(num)||!lessons[num-1])return res.sendStatus(404)
-      if(num!==1&&!access(c))return res.sendStatus(403)
-    }
-    return req.view('detail',{course:present(c),lessons,num})
-  })
+  res.json(report)
+}
+
+export async function detail({db:{prisma},params,viewer}){
+  const {visible,access,present}=viewer
+  if(params.num?.length>1)reject(404)
+  if(!/^[1-9]\d*$/.test(params.id)||Number(params.id)>2147483647)return reject(404)
+  const c=await prisma.course.findUnique({select,where:{id:Number(params.id)}})
+  if(!visible(c))return reject(404)
+  const lessons=await prisma.lesson.findMany({where:{course:c.id},select:{num:true,title:true},orderBy:{num:'asc'}})
+  const num=Number(params.num||0)
+  if(params.num){
+    if(!Number.isInteger(num)||!lessons[num-1])return reject(404)
+    if(num!==1&&!access(c))return reject(403)
+  }
+  return {course:present(c),lessons,num}
 }
