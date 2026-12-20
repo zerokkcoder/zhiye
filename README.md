@@ -149,7 +149,7 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 
 安装 Node.js 24.12 或更高版本，取得完整仓库，进入项目根目录运行 `npm ci --include=dev`。参考 [AI Hero 的说明](https://www.aihero.dev/skills-teach)，在支持技能的编程助手中安装 teach。安装命令为 `npx skills@latest add mattpocock/skills --skill=teach`。已安装时可跳过。
 
-用浏览器打开本地 [制课工作坊](studio/lessons/0001-first-course.html)，选择主题或自定义目标。页面会生成起课、试学后续课和整理发布稿三段提示词，以及对应目录的命令。以下以 grid-cards 为例。创建和预检均可离线运行，无需 .env 或 MySQL。
+完成管理员登录和动态码验证，从管理后台进入制课工作坊（`/admin/studio`），选择主题或自定义目标。页面会生成起课、试学后续课和整理发布稿三段提示词，以及对应目录的命令。以下以 grid-cards 为例。创建和预检均可离线运行，无需 .env 或 MySQL。
 
 ### 创建与试学
 
@@ -167,7 +167,7 @@ npm run course:new -- grid-cards
 | `reference/lesson.html` | 可直接打开的互动练习样板，可改写后放入 lessons |
 | `MISSION.md`、`RESOURCES.md`、`NOTES.md`、`learning-records/` | 由 teach 按需记录目标、来源、偏好和试学结果，保留在本地 |
 
-对照[完整清单样例](examples/layout/course.json)和[字段速查表](studio/reference/publish.html)补全课程。新建清单留空部分字段，价格初值 0 不能提交。价格使用整数分，3900 表示 39 元。首项免费，后续课时需要权益。修订原课程保留 slug，买断权益按 slug 继承，新主题必须使用不同 slug。
+对照[完整清单样例](examples/layout/course.json)和后台「课程上架速查表」（`/admin/studio/publish`）补全课程。新建清单留空部分字段，价格初值 0 不能提交。价格使用整数分，3900 表示 39 元。首项免费，后续课时需要权益。修订原课程保留 slug，买断权益按 slug 继承，新主题必须使用不同 slug。
 
 ### 预检、提交与审核
 
@@ -184,6 +184,19 @@ npm run course:check -- ./private/grid-cards
 ```sh
 npm run import -- ./private/grid-cards
 ```
+
+### 审核与版本管理
+
+首次提交会得到待审编号。已存在同一 slug 时，默认拒绝导入。先核对课程标题和历史版本，确认修订同一课程时指定最新提交编号，包括待审、已退回或下架的版本。下面的 12 请替换为实际编号。每次修订只指定一个目录。
+
+```sh
+npm run import -- --revision 12 ./private/grid-cards
+```
+
+- `/admin/studio/lesson` 在隔离框架中加载制课模板的 HTML、CSS 和 JS。三个制课页面与样板接口仅允许已通过动态码验证的管理员使用。输入的制课目标只在浏览器保留，页面不执行本机命令。
+- 在管理后台点「对比与审核」或「版本管理」进入 `/admin/versions/编号`。可在同一 slug 下切换查看版本和对照版本。待审稿默认对比在架版本，无在架版本时取更早的相邻版本。页面列出课程信息和课时变化，按序号比对标题及内嵌资源后的 HTML 摘要。点击课名分别预览两个版本。历史审核意见来自管理操作记录。
+- 退回需要填写原因，退回稿不能直接恢复。要回退或重新上架，选择已下架的版本，核对价格与在架编号，填写原因并点击「恢复此版本」。上架时同一事务下架在架版本并记录审核事件。原订单不变，买断权益随 slug 延续。并发审核出现 409 时，重新打开版本页核对最新状态再决定。
+- 目前使用受信任的本地导入账号，修订编号用于防误操作。站点没有独立作者账号或按作者划分的导入权限。预检不连接数据库，slug 冲突在实际提交时检查。
 
 每次提交生成一个新的待审编号，原版在审核期间继续可用。访问 `/login?admin=1` 完成邮箱和动态码验证，进入 `/admin` 按编号预览。人工核对事实来源、版权、脚本、移动端效果、错误答案提示和定价，再决定上架或填写退回意见。退出管理账号验证首节试听和后续课时锁定，再用已有权益的账号核对完整内容。已授权学员能查看 HTML 源码，不能依赖前端隐藏答案或防复制。
 
@@ -203,7 +216,7 @@ npm run import -- ./private/grid-cards
 
 发布前确认 Node 进程与反向代理端口一致。
 
-- 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci --include=dev` 和 `npm run build`。保留项目入口、运行依赖和 .next 目录，构建成功后再切换版本。使用独立的生产库，先执行上文所述数据库迁移，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
+- 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci --include=dev` 和 `npm run build`。构建时包含 studio/prompts.js 与 examples/layout/course.json。保留项目入口、studio/template、运行依赖和 .next 目录，构建成功后再切换版本。使用独立的生产库，先执行上文所述数据库迁移，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
 - `npm start` 启动正式应用，反向代理转发到 127.0.0.1 上的 PORT 端口。保留 Host，覆盖 X-Forwarded-Host，设置 X-Forwarded-Proto，覆盖 X-Forwarded-For 为真实客户端 IP。PROXY=1 对应单层受信代理。ORIGIN 填完整 HTTPS 源，末尾不带斜杠。禁止公开项目根目录、.env、private、data 和课程文件。用进程管理器保持服务运行。
 - 正式课程用 `npm run import -- ./private/课程目录` 提交。定价和审核均需人工确认。上线前完善运营主体、备案信息、隐私政策、售后与退款规则和客服联系方式，并核实所需许可。
 - 支付默认关闭。按 [支付宝官方 SDK](https://github.com/alipay/alipay-sdk-nodejs-all) 的普通公钥模式设置当面付应用。正式站使用环境变量 ALIPAY_PRIVATE_KEY（生成应用公钥时配套的 PKCS8 应用私钥）和 ALIPAY_PUBLIC_KEY（支付宝开放平台提供的支付宝公钥）。两项均粘贴单行 Base64 正文，去除 PEM 首尾标记和换行。不要将应用公钥填入支付宝公钥一栏。限制 .env 为应用账号可读，不要随源码发布。PAYMENT=alipay 后重启。服务端调用 alipay.trade.precreate，异步地址为 ORIGIN 加 /alipay/notify，需要公网 HTTPS 接收表单 POST。使用支付宝扫码，订单在验签、应用 ID、交易归属、金额及状态校验成功后开通。每次续费手动付款，无自动扣款协议。

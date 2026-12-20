@@ -3,17 +3,13 @@ import {date,money} from './Orders'
 
 export function Admin({courses,requests,today}){
   const labels={pending:'待审核',live:'已上架',offline:'已下架',rejected:'已退回'}
-  return <><h2>课程审核</h2><p>点击标题预览全部课时。同一课程的新版本通过后会替换旧版。</p>
+  return <><div className="bar"><h2>课程审核</h2><a className="btn" href="/admin/studio">制课工作坊 ↗</a></div>
+    <p>点击标题预览课时，进入版本页查看差异、审核意见和恢复选项。</p>
     {courses.map(row=><div key={row.id} className="row">
-      <div><small>#{row.id}　{labels[row.status]} · {money(row.price)}</small>
+      <div><small>#{row.id}　{labels[row.status]} · {money(row.price)} · {row.slug}</small>
         <h3><a href={'/course/'+row.id}>{row.title} ↗</a></h3>{row.reason} <small>{row.reviewer}</small>
       </div>
-      {row.status!=='rejected'&&<form action={'/review/'+row.id} method="post">
-        <input name="reason" maxLength={300} placeholder="审核意见（退回必填）"/>
-        {row.status==='live'?<button name="status" value="offline" className="dark">下架</button>:<>
-          <button name="status" value="rejected" className="dark">退回</button>
-          <button name="status" value="live">审核上架</button></>}
-      </form>}
+      <a className="btn dark" href={'/admin/versions/'+row.id}>{row.status==='pending'?'对比与审核':'版本管理'}</a>
     </div>)}
     <Refunds requests={requests}/><Billing today={today}/>
   </>
@@ -53,7 +49,7 @@ function Refunds({requests}){
 }
 
 export function Security({sessions,events,number,more}){
-  const actions={live:'课程上架',offline:'课程下架',rejected:'退回课程',revoke:'撤销会话',
+  const actions={rollback:'恢复课程版本',live:'课程上架',offline:'课程下架',rejected:'退回课程',revoke:'撤销会话',
     refund_approve:'核准退款',refund_reject:'退回退款',refund_query:'查询退款',refund_retry:'重试退款',
     verified:'二次验证通过',denied:'二次验证失败'}
   return <><h1>后台安全</h1><h2>有效会话</h2>

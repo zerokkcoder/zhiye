@@ -41,7 +41,7 @@ export async function dashboard({db,viewer}){
       FROM refunds r JOIN orders o ON o.id=r.order_id LEFT JOIN courses c ON c.id=o.course
       WHERE r.active_order IS NOT NULL OR r.updated>=UNIX_TIMESTAMP()-30*86400
       ORDER BY r.active_order IS NULL,r.updated DESC`),
-    courses:await prisma.course.findMany({select:{id:true,title:true,price:true,status:true,reason:true,reviewer:true},orderBy:{id:'desc'}}),
+    courses:await prisma.course.findMany({select:{id:true,slug:true,title:true,price:true,status:true,reason:true,reviewer:true},orderBy:{id:'desc'}}),
     orders:await all(`SELECT history.*,p.attempts,p.last_at,p.next_at,p.result,
       p.result='running' AND p.last_at<UNIX_TIMESTAMP()-60 AS interrupted
       FROM (${orders} ORDER BY o.created DESC LIMIT 100) history

@@ -19,6 +19,7 @@ import {join} from 'node:path'
 import {prepareLesson} from '../server/lesson.js'
 
 import {configure} from '../server/runtime.js'
+import {versions} from '../server/versions.js'
 import {clientIP} from '../server/http.js'
 
 test.after(closeRenderer)
@@ -141,6 +142,57 @@ test('正式当面付从环境变量读取密钥并拒绝应用公钥和错误�
  assert.equal(credits,1)
 })
 
+test('EDU-02 同标识修订、课时变更、并发审核、历史意见和恢复',async t=>{
+ const db=await database()
+ t.after(()=>db.close())
+ const original=await submit(db,'examples/layout')
+ const other=await submit(db,'examples/photo')
+ await assert.rejects(submit(db,'examples/layout'),/已用于/)
+ await assert.rejects(submit(db,'examples/layout',other),/已用于/)
+ const second=await submit(db,'examples/layout',original)
+ const third=await submit(db,'examples/layout',second)
+ await assert.rejects(submit(db,'examples/layout',second),/已用于/)
+ await db.run("UPDATE courses SET price=1990 WHERE id=?",second)
+ await db.run("UPDATE lessons SET html='<p>更新</p>' WHERE course=? AND num=1",second)
+ await db.run("DELETE FROM lessons WHERE course=? AND num=2",second)
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(()=>server.close())
+ const origin='http://127.0.0.1:'+server.address().port
+ const session=fixtures(db,server,origin)
+ const cookie=await session('admin@example.com')
+ const get=(id,suffix='')=>fetch(origin+'/admin/versions/'+id+suffix,{headers:{cookie}})
+ const post=async(id,revision,status='live',reason='课程已核对')=>{
+   const r=await fetch(origin+'/review/'+id,{method:'POST',headers:{origin,cookie},
+     body:new URLSearchParams({status,revision,reason}),redirect:'manual'})
+   return r.status
+ }
+ const info=id=>versions({db,params:{id:String(id)},query:{}})
+ assert.equal(await post(original,'0:0'),302)
+ const {revision,changes,base}=await info(second)
+ assert.equal(base.id,original)
+ assert.deepEqual(changes.map(c=>c.state),['内容变更','移除'])
+ assert.equal((await get(second,'?base='+other)).status,400)
+ assert.match(await (await get(second)).text(),/内容变更/)
+ const responses=await Promise.all([post(second,revision),post(third,revision)])
+ assert.deepEqual(responses.sort(),[302,409])
+ const winner=responses[0]===302?second:third
+ const loser=winner===second?third:second
+ assert.deepEqual(await db.all("SELECT id FROM courses WHERE status='live'"),[{id:winner}])
+ const snapshot=await info(original)
+ assert.equal(await post(original,snapshot.revision,'rollback',' '),400)
+ assert.equal(await post(original,snapshot.revision,'live'),409)
+ assert.equal(await post(original,snapshot.revision,'rollback','恢复稳定版'),302)
+ assert.equal(await post(loser,revision),409)
+ assert.equal(await post(loser,(await info(loser)).revision,'rejected','补充练习说明'),302)
+ const restored=await info(original)
+ assert.equal(restored.live.id,original)
+ assert.deepEqual(restored.history.map(e=>e.action),['rejected','rollback','offline','live','offline','live'])
+ assert.match(await (await get(original)).text(),/补充练习说明/)
+ assert.equal(await post(loser,restored.revision,'rollback'),409)
+ assert.doesNotMatch(await (await fetch(origin+'/course/'+original)).text(),/补充练习说明|恢复稳定版/)
+})
+
 test('EDU-01 创建独立课程，预检与提交共用规则，审核后首节可试听',async t=>{
  const slug='edu-'+crypto.randomUUID()
  for(const name of ['../escape','admin','nul','BAD'])assert.throws(()=>createCourse(name))
@@ -193,7 +245,7 @@ test('EDU-01 创建独立课程，预检与提交共用规则，审核后首节�
  const url=origin+'/content/'+id
  assert.equal((await fetch(url+'/1')).status,404)
  assert.equal((await fetch(origin+'/review/'+id,{method:'POST',headers:{origin,cookie},
-   body:new URLSearchParams({status:'live',reason:''}),redirect:'manual'})).status,302)
+   body:new URLSearchParams({status:'live',reason:'',revision:'0:0'}),redirect:'manual'})).status,302)
  assert.match(await (await fetch(url+'/1')).text(),/3990 分/)
  assert.equal((await fetch(url+'/2')).status,403)
 })
@@ -281,10 +333,10 @@ test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与�
    method:data?'POST':'GET',body:data?new URLSearchParams(data):undefined})
  const verify=(cookie,code)=>request(cookie,'/admin/verify',{code})
  const course=await submit(db,'examples/layout')
- const action={status:'live',reason:'审核通过'}
+ const action={status:'live',reason:'审核通过',revision:'0:0'}
  const ref=hash(hash('reader'))
  for(const cookie of [reader,first]){
-   for(const path of ['/admin/security','/admin/payments/2026-12-19','/admin']){
+   for(const path of ['/admin/security','/admin/payments/2026-12-19','/admin','/admin/studio','/admin/studio/lesson','/admin/studio/publish','/api/admin/studio/lesson','/admin/versions/'+course]){
      assert.equal((await request(cookie,path)).status,302)
    }
    for(const path of ['/review/'+course,'/admin/refund/other','/admin/revoke/'+ref]){
@@ -414,7 +466,11 @@ test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与�
  const login=session
  const student=await login(email),admin=await login('admin@example.com')
  const get=(path,cookie=student)=>fetch(origin+path,{headers:{cookie},redirect:'manual'})
- const review=async(id,status)=>assert.equal((await post(admin,'/review/'+id,{status,reason:'测试'})).status,302)
+ const review=async(id,status)=>{
+   const {revision,selected}=await versions({db,params:{id:String(id)},query:{}})
+   if(selected.status==='offline'&&status==='live')status='rollback'
+   assert.equal((await post(admin,'/review/'+id,{status,reason:'测试',revision})).status,302)
+ }
  const check=async(id,expected,cookie=student)=>{
    const catalog=await get('/course/'+id,cookie)
    assert.equal(catalog.status,expected===404?404:200)
@@ -455,7 +511,7 @@ test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与�
  await mine(css)
  await review(photo,'live')
  await check(photo,200)
- const photoUpdate=await submit(db,'examples/photo')
+ const photoUpdate=await submit(db,'examples/photo',photo)
  await review(photoUpdate,'live')
  await check(photo,404)
  await check(photoUpdate,200)
@@ -463,7 +519,7 @@ test('PAY-07 月卡到期、续费、叠加买断和累计退款时，目录与�
  await review(photo,'live')
  await check(photoUpdate,404)
  await check(photo,200)
- const next=await submit(db,'examples/layout')
+ const next=await submit(db,'examples/layout',css)
  await check(next,404)
  await review(next,'live')
  await check(css,200)
@@ -813,8 +869,8 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  await login('admin@example.com')
  assert.match(await (await get('/admin')).text(),/支付宝暂无交易/)
  assert.equal((await get(path)).status,404)
- const version=await submit(db,'examples/layout')
- await post('/review/'+version,{status:'live',reason:''})
+ const version=await submit(db,'examples/layout',course)
+ await post('/review/'+version,{status:'live',reason:'',revision:course+':0'})
  await login('student@example.com')
  assert.equal((await post('/buy/'+version)).headers.get('location'),path)
  assert.equal(calls.length,1)
@@ -915,7 +971,7 @@ test('审核、隔离、购买、下架、续费',async t=>{
  cookie=await session('admin@example.com')
  await request('/admin')
  await request('/content/1/2')
- await request('/review/'+id,302,{status:'live',reason:'private-review-note'})
+ await request('/review/'+id,302,{status:'live',reason:'private-review-note',revision:'0:0'})
  await request('/logout',302,{})
  const catalog=await request('/')
  assert.match(catalog,/id="__next"/)

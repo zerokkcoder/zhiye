@@ -1,5 +1,4 @@
 import {prepareLesson} from './lesson.js'
-import {recordAdmin} from './admin.js'
 import {refreshOrder} from './payment.js'
 import {reject} from './http.js'
 
@@ -13,38 +12,18 @@ export async function content({db,viewer,params,res}){
     where:{course_num:{course:Number(id),num:Number(num)}},select:{html:true}
   })
   if(!lesson)return reject(404)
+  return lessonResponse(res,lesson.html)
+}
+
+export function lessonResponse(res,html){
   res.setHeader('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; script-src-attr 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
   res.setHeader('Referrer-Policy','no-referrer')
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=(), usb=()')
   res.setHeader('X-DNS-Prefetch-Control','off')
   res.setHeader('Content-Type','text/html; charset=utf-8')
   // Stored lessons may predate the current import policy.
-  try{return res.send(prepareLesson(lesson.html))}
+  try{return res.send(prepareLesson(html))}
   catch{return reject(422,'Lesson requires review')}
-}
-
-export async function review({db,viewer,body,params,res}){
-  const {status,reason}=body||{}
-  if(!['live','rejected','offline'].includes(status)||typeof reason!=='string'||reason.length>300||
-    (status==='rejected'&&!reason.trim())){
-    return reject(400,'退回时请填写原因')
-  }
-  const id=params.id
-  await db.transaction(async tx=>{
-    const {get,run}=tx
-    const c=await get('SELECT * FROM courses WHERE id=? FOR UPDATE',id)
-    if(!c||(status==='offline'?c.status!=='live':!['pending','offline'].includes(c.status)))return
-    if(status==='live'){
-      const old=await get("SELECT id FROM courses WHERE live_slug=? FOR UPDATE",c.slug)
-      if(old){
-        await run("UPDATE courses SET status='offline' WHERE id=?",old.id)
-        await recordAdmin(tx,viewer.email,'offline',String(old.id),'换版至 #'+c.id)
-      }
-    }
-    await run('UPDATE courses SET status=?,reason=?,reviewer=?,reviewed=UNIX_TIMESTAMP() WHERE id=?',status,reason,viewer.email,c.id)
-    await recordAdmin(tx,viewer.email,status,String(c.id),reason)
-  })
-  return res.redirect(302,'/admin')
 }
 
 function orderState(db,id,email){

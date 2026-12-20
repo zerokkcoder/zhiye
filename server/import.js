@@ -124,20 +124,36 @@ export function checkCourse(dir){
   return {slug:c.slug,title:c.title,category:c.category,intro:c.intro,price:c.priceFen,art:c.art,lessons}
 }
 
-async function save(db,{lessons,...course}){
-  const {id}=await db.prisma.course.create({
-    data:{...course,lessons:{create:lessons}},select:{id:true}
-  })
-  return id
+async function save(db,{lessons,...course},revision){
+  // Serializable protects even an empty slug range during concurrent first imports.
+  try{
+    return await db.prisma.$transaction(async tx=>{
+      const latest=await tx.course.findFirst({where:{slug:course.slug},orderBy:{id:'desc'},select:{id:true,title:true}})
+      if(latest?.id!==revision){
+        if(!latest)throw Error('该 slug 尚无历史版本，请核对课程标识和版本编号')
+        throw Error(course.slug+' 已用于《'+latest.title+'》 #'+latest.id+
+          '。新课程请更换 slug。确认修订同一课程后使用 --revision '+latest.id+'，买断权益将继承。')
+      }
+      const {id}=await tx.course.create({data:{...course,lessons:{create:lessons}},select:{id:true}})
+      return id
+    },{isolationLevel:'Serializable'})
+  }catch(error){
+    if(error.code==='P2034')throw Error('存在并发提交，请核对最新版本后重试')
+    throw error
+  }
 }
 
-export async function submit(db,dir){
-  return save(db,checkCourse(dir))
+export async function submit(db,dir,revision){
+  return save(db,checkCourse(dir),revision)
 }
 
 async function main(args){
   const check=args[0]==='--check'
-  const dirs=check?args.slice(1):args
+  const revise=args[0]==='--revision'
+  if(revise&&(args.length!==3||!(/^[1-9]\d*$/).test(args[1])||Number(args[1])>2147483647))
+    throw Error('修订用法 npm run import -- --revision 最新编号 ./private/my-course')
+  const dirs=args.slice(revise?2:check?1:0)
+  const revision=revise?Number(args[1]):undefined
   if(!dirs.length)throw Error('请提供课程目录，例如 ./private/my-course')
   const courses=dirs.map(dir=>{
     let course
@@ -152,7 +168,7 @@ async function main(args){
   const {database}=await import('./db.js')
   const db=await database()
   try{
-    for(const course of courses)console.log('已提交审核 #'+await save(db,course),course.slug,'→ /admin')
+    for(const course of courses)console.log('已提交审核 #'+await save(db,course,revision),course.slug,'→ /admin')
   }finally{await db.close()}
 }
 
