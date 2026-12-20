@@ -1,3 +1,4 @@
+import {loginUrl} from './links'
 import {useState} from 'react'
 import {Buy,money,date} from './Orders'
 
@@ -55,9 +56,10 @@ function Code({placeholder}){
   return <input required name="code" inputMode="numeric" maxLength={6} pattern="[0-9]{6}" placeholder={placeholder} autoComplete="one-time-code"/>
 }
 
-export function Login({adminLogin,email,admin,address}){
-  const suffix=adminLogin?'?admin=1':''
+export function Login({adminLogin,email,admin,address,returnTo}){
+  const suffix=adminLogin?'?admin=1':loginUrl(returnTo).slice('/login'.length)
   return <section className="panel"><h2>{adminLogin?'管理员登录':'登录拾页'}</h2>
+    {returnTo?.startsWith('/course/')&&<p>登录后返回原课程，确认购买前不会下单。</p>}
     {adminLogin&&email&&!admin&&<p>当前账号没有管理权限，请切换到管理员账号。<a href="/mine">返回我的学习</a></p>}
     {address?<><p>已发送至 {address}。验证码 10 分钟内有效，重新发送后请使用最新验证码。</p>
       <form action={'/verify'+suffix} method="post">

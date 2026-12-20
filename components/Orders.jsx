@@ -1,19 +1,52 @@
+import {coursePath,loginUrl} from './links'
 import {useEffect,useState} from 'react'
 export const money=fen=>'¥'+Number((fen/100).toFixed(2))
 export const date=seconds=>new Date(seconds*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
 
 export function Buy({site,item,label}){
+  const path='/purchase/'+item
+  const back=item==='month'?path:coursePath(site)
+  return <a className="btn" href={site.email?path:loginUrl(back)}>{label}</a>
+}
+
+function Confirm({site,label,retryId}){
+  const {item,amount,until,enabled}=site
   const [busy,setBusy]=useState(false)
   useEffect(()=>{
     const reset=()=>setBusy(false)
     window.addEventListener('pageshow',reset)
     return ()=>window.removeEventListener('pageshow',reset)
   },[])
-  if(!site.email)return <a href="/login" className="btn">{label}</a>
   return <form method="post" action={'/buy/'+item} onSubmit={()=>setBusy(true)}>
-    {item==='month'&&<input type="hidden" name="renewFrom" value={site.until}/>}
-    <button disabled={busy||!site.enabled}>{!site.enabled?'暂未开放购买':busy?'正在下单…':label}</button>
+    <input type="hidden" name="expectedFen" value={amount}/>
+    {retryId&&<input type="hidden" name="retryId" value={retryId}/>}
+    {item==='month'&&<input type="hidden" name="renewFrom" value={until}/>}
+    <button disabled={busy||!enabled}>{!enabled?'暂未开放购买':busy?'正在下单…':label}</button>
   </form>
+}
+
+export function Purchase(site){
+  const {title,amount,item,active,until,previous,originalTitle,changed,email,support}=site
+  const month=item==='month'
+  return <section className="panel purchase">
+    <small>确认购买　/　支付宝当面付</small>
+    <h2>{title}</h2>
+    <div className="price"><span>{month?'全站月卡 · 30 天':'单课买断 · 长期有效'}</span><strong>{money(amount)}</strong></div>
+    <p>学习账号　{email}</p>
+    {changed&&<p role="alert">订单金额已更新，请重新核对后再确认。</p>}
+    {previous&&<p className="notice">已有待付订单 {previous}，将沿用原订单和原金额。
+      {originalTitle&&originalTitle!==title&&'原课程名为《'+originalTitle+'》。'}如已付款，请先到<a href="/mine#orders">订单记录</a>查单。</p>}
+    <h3>学习权益</h3>
+    {month?<p>{active?'当前有效至 '+date(until)+'（北京时间），续费从该时间起顺延 30 天。':'付款确认后立即生效，有效期 30 天。'}
+      期间可学全部在架课程，下架后不再包含。到期不自动续费，不影响已买断的课程。</p>:
+      <><p>付款后可长期学习本课程全部课时，后续更新包含在内。下架后仍可从「我的学习」访问。</p>
+        {active&&<p className="notice">你的月卡已覆盖本课程，有效至 {date(until)}。买断后月卡到期仍可学，月卡期限不变。</p>}</>}
+    <h3>退款与售后</h3>
+    <p>付款后在<a href="/mine#orders">我的学习 → 订单记录</a>选择「申请退款」。管理员逐笔审核，可核准部分金额。部分退款保留权益，累计全退后{month?'扣除本单 30 天并重新计算有效期':'撤销本单买断权益'}。</p>
+    <p>客服　{support} · <a href="/terms">服务条款与隐私说明</a></p>
+    <Confirm site={site} label={(previous?'继续支付 ':'确认购买 ')+money(amount)} retryId={previous}/>
+    <a href={month?'/':'/course/'+item}>{month?'返回课程广场':active?'使用月卡学习':'返回课程'}</a>
+  </section>
 }
 
 const messages={waiting:'已查到交易，等待买家付款。',not_found:'暂未查到交易。如已付款，请勿重复支付。',error:'查单失败，正在重试。请勿重复支付。'}
@@ -35,10 +68,11 @@ export function Checkout(site){
       try{
         const r=await fetch((query?'/refresh/':'/status/')+id,{
           method:query?'POST':'GET',headers:{Accept:'application/json'},signal:abort.signal})
-        if(r.redirected)return location.replace('/mine')
+        if(r.redirected)return location.replace(loginUrl('/checkout/'+id))
         if(!r.ok)throw Error()
         const order=await r.json()
-        if(['paid','closed','refunded'].includes(order.state))return location.replace('/mine')
+        if(order.state==='paid')return location.replace(order.destination||'/mine')
+        if(['closed','refunded'].includes(order.state))return location.replace('/mine')
         if(query)setMessage(messages[order.gateway]||'正在确认交易状态…')
       }catch{if(!abort.signal.aborted)setMessage(messages.error)}
       if(!abort.signal.aborted&&Date.now()+3000<end)timer=setTimeout(poll,3000)
@@ -51,20 +85,25 @@ export function Checkout(site){
     timer=setTimeout(poll,3000)
     return ()=>{clearInterval(clock);clearTimeout(timer);abort.abort()}
   },[id,qr,remaining,expired,failed,waiting,canQuery])
-  return <section className="panel">
+  return <section className="panel checkout">
     <h2>{title}　{money(amount)}</h2><small>订单号 {id}</small>
     {waiting?<p role="status">正在生成付款码，页面会自动刷新。</p>:failed||expired||!seconds?<>
       <p role="status">{failed?'预下单失败，未获取到付款码。':'付款码已过期，请勿使用旧码付款。'}</p>
       {canQuery&&<><p>如果已付款，请先查单，避免重复付款。</p>
         <form method="post" action={'/refresh/'+id}><button className="dark">重新查单</button></form></>}
-      <Buy site={site} item={item} label="重试原订单"/>
+      {item?<Confirm site={site} label="重试原订单" retryId={id}/>:<p>课程已下架，暂时无法重新生成付款码。</p>}
     </>:<>
-      <p>支付宝当面付 · 请使用支付宝扫码。付款确认后自动跳转。</p>
+      <p>打开支付宝扫一扫，核对金额后付款。确认到账后自动进入{item==='month'?'「我的学习」':'第一节付费课'}。</p>
       <img width="240" data-order={id} src={qr} alt="支付宝付款码"/>
       <p>剩余支付时间 {Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')}</p>
       <p role="status">{message}</p>
+      <div className="notice">
+        <strong>手机上无法扫描本屏二维码？</strong>
+        <p>在自己的电脑或平板登录同一账号，从「我的学习 → 订单记录 → 继续支付」打开原付款码，再用手机支付宝扫码。不要转发付款码或重复下单。</p>
+      </div>
+      {canQuery&&<form method="post" action={'/refresh/'+id}><button className="dark">我已付款，核对订单</button></form>}
     </>}
-    <p><a href="/mine">查看订单</a></p>
+    <p><a href="/mine#orders">查看订单</a> · 如已扣款仍未开通，请将订单号发给 {site.support}。</p>
   </section>
 }
 
@@ -94,7 +133,7 @@ function available(o){
   if(o.state!=='paid'||rows.some(r=>!['success','rejected'].includes(r.state)))return 0
   return o.amount-rows.reduce((sum,r)=>sum+(r.state==='success'?r.amount:0),0)
 }
-  return <><h2>{page==='admin'?'最近 10 笔订单':'订单记录'}</h2>{page==='admin'&&<p><a className="current" href="/admin/orders">检索全部订单 →</a></p>}{orders.map(o=>
+  return <><h2 id="orders">{page==='admin'?'最近 10 笔订单':'订单记录'}</h2>{page==='admin'&&<p><a className="current" href="/admin/orders">检索全部订单 →</a></p>}{orders.map(o=>
     <div key={o.id} className="row">
       <div><strong>{o.title||'全站月卡'}</strong>　{money(o.amount)}
         <p>{o.id} · {date(o.created)} {admin?o.email:''}</p>

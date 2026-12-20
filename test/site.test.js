@@ -456,6 +456,32 @@ test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与�
  assert.equal((await db.get('SELECT COUNT(*) n FROM admin_grants')).n,0)
 })
 
+test('UX-01 登录只返回站内学习路径，登录前不创建订单',async t=>{
+ const db=await database()
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(async()=>{server.close();await db.close()})
+ const origin='http://127.0.0.1:'+server.address().port
+ fixtures(db,server,origin)
+ const course=await submit(db,'examples/layout')
+ await db.run("UPDATE courses SET status='live'")
+ const get=path=>fetch(origin+path,{redirect:'manual'})
+ const target='/course/'+course+'/1'
+ const link='/login?returnTo='+encodeURIComponent(target)
+ assert.ok((await (await get(target)).text()).includes(link))
+ assert.match(await (await get(link)).text(),/登录后返回原课程/)
+ assert.equal((await get('/purchase/month')).headers.get('location'),'/login?returnTo=%2Fpurchase%2Fmonth')
+ assert.equal((await get('/purchase/'+course)).headers.get('location'),'/login?returnTo=%2Fcourse%2F'+course)
+ for(const path of [target,'/checkout/abc','/purchase/month','//other.test','https://other.test','/admin','/course/1/../admin','/course/1?x=2']){
+   const email='test@example.test',code='123456'
+   await db.run('INSERT INTO codes VALUES(?,?,UNIX_TIMESTAMP()+600,0)',email,createHash('sha256').update(code).digest('hex'))
+   const res=await fetch(origin+'/verify?returnTo='+encodeURIComponent(path),{method:'POST',redirect:'manual',headers:{origin},body:new URLSearchParams({email,code})})
+   assert.equal(res.status,302)
+   assert.equal(res.headers.get('location'),[target,'/checkout/abc','/purchase/month'].includes(path)?path:'/')
+ }
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,0)
+})
+
 test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期和退出',async t=>{
  const db=await database(),inbox=[]
  const smtp=new SMTPServer({
@@ -528,9 +554,12 @@ test('SEC-01 正式邮箱登录、单次消费、错误上限、重发、过期�
  const locked=await send(email)
  for(let i=0;i<5;i++)assert.equal((await verify(email,'000000')).status,403)
  assert.equal((await verify(email,locked)).status,403)
- const fresh=await send(email)
- const user=await verify(email.toUpperCase(),fresh)
- assert.equal(user.headers.get('location'),'/')
+ const next='?returnTo=%2Fcourse%2F12%2F1'
+ const sent=await (await request('/login'+next,{email})).text()
+ assert.ok(sent.includes('action="/verify'+next+'"')&&sent.includes('action="/login'+next+'"'))
+ const fresh=inbox.at(-1).code
+ const user=await request('/verify'+next,{email:email.toUpperCase(),code:fresh})
+ assert.equal(user.headers.get('location'),'/course/12/1')
  const sid=user.headers.get('set-cookie').split(';')[0]
  assert.equal((await request('/mine',null,sid)).status,200)
  assert.equal((await request('/admin',null,sid)).status,302)
@@ -924,10 +953,16 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  }}
  const session=fixtures(db,server,origin,pay)
  let cookie=''
- const post=(path,params={})=>fetch(origin+path,{headers:{origin,cookie},redirect:'manual',method:'POST',body:new URLSearchParams(params)})
+ const post=(path,params={})=>fetch(origin+path,{headers:{origin,cookie},redirect:'manual',method:'POST',body:new URLSearchParams({expectedFen:path==='/buy/month'?'4900':'3900',...params})})
  const get=path=>fetch(origin+path,{headers:{cookie},redirect:'manual'})
  const login=async email=>{cookie=await session(email)}
  await login('student@example.com')
+ const review=await get('/purchase/'+course)
+ assert.equal(review.status,200)
+ assert.match(await review.text(),/长期有效/)
+ assert.equal((await post('/buy/'+course,{expectedFen:'1'})).headers.get('location'),'/purchase/'+course+'?changed=1')
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders')).n,0)
+ assert.equal(calls.length,0)
  const results=await Promise.all(Array.from({length:6},()=>post('/buy/'+course)))
  assert.equal(calls.length,1)
  assert.equal((await db.get('SELECT attempts FROM payment_checks WHERE order_id=?',calls[0])).attempts,0)
@@ -956,10 +991,20 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  const version=await submit(db,'examples/layout',course)
  await post('/review/'+version,{status:'live',reason:'',revision:course+':0'})
  await login('student@example.com')
+ await db.run('UPDATE courses SET price=5900 WHERE id=?',version)
+ const resumed=await (await get('/purchase/'+version)).text()
+ assert.match(resumed,/已有待付订单/)
+ assert.match(resumed,/继续支付 ¥39/)
+ assert.equal((await post('/buy/'+version,{expectedFen:'5900'})).headers.get('location'),'/purchase/'+version+'?changed=1')
  assert.equal((await post('/buy/'+version)).headers.get('location'),path)
+ await db.run('UPDATE courses SET price=3900 WHERE id=?',version)
  assert.equal(calls.length,1)
  await db.run("UPDATE orders SET state='paid',paid=UNIX_TIMESTAMP() WHERE id=?",calls[0])
- assert.equal((await get(path)).headers.get('location'),'/mine')
+ const target='/course/'+version+'/2'
+ assert.equal((await get(path)).headers.get('location'),target)
+ assert.equal((await get('/purchase/'+version)).headers.get('location'),target)
+ assert.equal((await (await get('/status/'+calls[0])).json()).destination,target)
+ assert.equal((await post('/refresh/'+calls[0])).headers.get('location'),target)
  assert.equal((await post('/buy/'+version)).status,409)
  await login('admin@example.com')
  fail=true
@@ -981,6 +1026,9 @@ test('PAY-02 并发只生成一个付款码，刷新、换版和重试沿用原�
  assert.equal((await post('/buy/month')).headers.get('location'),'/checkout/existing')
  assert.equal(calls.at(-1),'existing')
  await db.run("UPDATE orders SET state='closed' WHERE id='existing'")
+ const stale=await post('/buy/month',{retryId:'existing'})
+ assert.equal(stale.headers.get('location'),'/mine')
+ assert.equal((await db.get('SELECT COUNT(*) n FROM orders WHERE course IS NULL')).n,1)
  const fresh=await post('/buy/month')
  assert.equal(fresh.status,303)
  assert.notEqual(fresh.headers.get('location'),'/checkout/existing')
@@ -1075,7 +1123,7 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await request('/admin',302)
  assert.match(await request('/login?admin=1'),/当前账号没有管理权限/)
  await request('/review/1',403,{status:'offline',reason:''})
- await request('/buy/1',303,{amount:'1'})
+ await request('/buy/1',303,{amount:'1',expectedFen:'3900'})
  const order=await db.get('SELECT * FROM orders')
  assert.equal(order.amount,3900)
  await request('/content/1/2',403)
@@ -1086,15 +1134,15 @@ test('审核、隔离、购买、下架、续费',async t=>{
  await db.run("UPDATE courses SET status='offline'")
  await request('/content/1/2')
  await request('/buy/1',409,{})
- await request('/buy/month',303,{renewFrom:'0'})
- await request('/buy/month',303,{renewFrom:'0'})
+ await request('/buy/month',303,{expectedFen:'4900',renewFrom:'0'})
+ await request('/buy/month',303,{expectedFen:'4900',renewFrom:'0'})
  const month=await db.get('SELECT * FROM orders WHERE course IS NULL')
  assert.ok(await confirm(month))
  const until=await expiry(db,month.email)
  assert.ok(until>Date.now()/1000)
- await request('/buy/month',303,{renewFrom:'0'})
+ await request('/buy/month',303,{expectedFen:'4900',renewFrom:'0'})
  assert.equal((await db.get('SELECT COUNT(*) n FROM orders WHERE course IS NULL')).n,1)
- await request('/buy/month',303,{renewFrom:String(until)})
+ await request('/buy/month',303,{expectedFen:'4900',renewFrom:String(until)})
  const renewal=await db.get("SELECT * FROM orders WHERE course IS NULL AND state='pending'")
  assert.ok(await confirm(renewal))
  assert.equal(await expiry(db,month.email),until+30*86400)

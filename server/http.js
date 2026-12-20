@@ -1,3 +1,4 @@
+import {loginUrl} from '../components/links.js'
 import {randomBytes} from 'node:crypto'
 import {isIP} from 'node:net'
 import {STATUS_CODES} from 'node:http'
@@ -94,7 +95,10 @@ async function dispatch(ctx,policy,handler){
       if(post)reject(403)
       return redirect(needsVerification?'/admin/verify':'/login?admin=1')
     }
-    if(policy.role==='login'&&!email)return redirect('/login')
+    if(policy.role==='login'&&!email){
+      const path=post?'/' : ctx.resolvedUrl?.split('?')[0]
+      return redirect(loginUrl(path?.replace(/^\/purchase\/(\d+)$/, '/course/$1')))
+    }
     if(post&&policy.limit&&!allowed(policy.name,policy.byEmail?email:ip,policy.limit))reject(429)
     const body=post?await form(req):null
     const result=await handler({...ctx,...services,body,viewer:user})

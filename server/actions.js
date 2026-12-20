@@ -1,3 +1,4 @@
+import {destination} from './destination.js'
 import {prepareLesson} from './lesson.js'
 import {refreshOrder} from './payment.js'
 import {reject} from './http.js'
@@ -26,8 +27,10 @@ export function lessonResponse(res,html){
   catch{return reject(422,'Lesson requires review')}
 }
 
-function orderState(db,id,email){
-  return db.prisma.order.findFirst({where:{id,email},select:{state:true}})
+async function orderState(db,id,email){
+  const order=await db.prisma.order.findFirst({where:{id,email},select:{state:true}})
+  if(order?.state==='paid')order.destination=await destination(db,id,email)
+  return order
 }
 
 export async function status({db,viewer,params,res}){
@@ -46,5 +49,5 @@ export async function refresh({db,pay,viewer,params,req,res}){
   if(poll)return res.json({...order,gateway})
   if(['pending','failed'].includes(order.state)&&gateway==='error')
     return reject(502,'支付宝查单失败，请稍后重试，勿重复付款。')
-  return res.redirect(302,'/mine')
+  return res.redirect(302,order.destination||'/mine')
 }

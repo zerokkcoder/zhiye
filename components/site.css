@@ -52,3 +52,18 @@ main{min-height:75vh;padding:34px 0 70px}.hero{display:flex;align-items:center;j
  .order-item summary,.order-item dl{padding:12px;font-size:14px;gap:8px}
  .order-search .bar button{padding:8px 11px}
 }
+
+.purchase h2{margin:6px 0 18px;line-height:1.35}
+.purchase .price{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;border-block:1px solid #e4e7ef;padding:12px 0}
+.purchase .price strong{color:var(--blue);font-size:26px}
+.purchase h3{margin-top:24px}
+.purchase a,.checkout a{color:var(--blue)}
+.purchase form button,.checkout form button{width:100%;padding:13px}
+.purchase form{margin:20px 0 14px}
+.purchase>a{display:block;text-align:center}
+.purchase .notice,.checkout .notice{padding:14px 16px;border-radius:12px;background:#eff3ff;color:#273e78;font-size:15px;overflow-wrap:anywhere}
+.checkout{text-align:center}
+.checkout img{display:block;margin:12px auto;max-width:100%;height:auto}
+.checkout .notice{text-align:left;margin:14px 0}
+.checkout .notice p{margin:5px 0 0;color:inherit}
+@media(max-width:620px){.purchase,.checkout{margin:0 auto}.checkout h2{margin-top:0}}

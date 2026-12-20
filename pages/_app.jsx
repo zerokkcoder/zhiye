@@ -1,3 +1,4 @@
+import {coursePath,loginUrl} from '../components/links'
 import Head from 'next/head'
 import {History} from '../components/Orders'
 import '../components/site.css'
@@ -19,7 +20,7 @@ export default function Application({Component,pageProps}){
       <span className="fill"/>
       {site.email?<><small className="identity">{site.admin?'管理员':site.email}</small>
         <form method="post" action="/logout"><button className="plain">退出</button></form>
-      </>:<a className="btn dark" href="/login">登录 ↗</a>}
+      </>:<a className="btn dark" href={loginUrl(site.returnTo||coursePath(site))}>登录 ↗</a>}
     </nav></header>
     <main>
       <Component {...site}/>
