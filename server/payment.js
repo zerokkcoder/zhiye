@@ -213,7 +213,17 @@ async function settle(db,body,source){
   })
 }
 
+// Rebuild the timeline after refunds; equal timestamps use a stable tie-breaker.
+export function monthPeriods(rows){
+  let until=0
+  return rows.map(({id,paid})=>{
+    const start=Math.max(until,paid)
+    until=start+30*86400
+    return {id,start,until}
+  })
+}
+
 export async function expiry(db,email){
-  return (await db.all("SELECT paid FROM orders WHERE email=? AND course IS NULL AND state='paid' ORDER BY paid",email))
-    .reduce((until,o)=>Math.max(until,o.paid)+30*86400,0)
+  const rows=await db.all("SELECT id,paid FROM orders WHERE email=? AND course IS NULL AND state='paid' ORDER BY paid,id",email)
+  return monthPeriods(rows).at(-1)?.until??0
 }

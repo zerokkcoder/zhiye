@@ -142,6 +142,90 @@ test('正式当面付从环境变量读取密钥并拒绝应用公钥和错误�
  assert.equal(credits,1)
 })
 
+test('ADM-01 订单检索权限、脱敏、筛选、分页及退款后的月卡区间',async t=>{
+ const db=await database()
+ t.after(()=>db.close())
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(()=>server.close())
+ const origin='http://127.0.0.1:'+server.address().port
+ const session=fixtures(db,server,origin)
+ const admin=await session('admin@example.com')
+ const email='private-buyer@example.test',student=await session(email)
+ const lookup=(fields={},cookie=admin,source=origin)=>fetch(origin+'/api/admin/orders',{
+   method:'POST',headers:{cookie,origin:source},body:new URLSearchParams(fields),redirect:'manual'})
+ const find=async fields=>{
+   const response=await lookup(fields)
+   assert.equal(response.status,200)
+   const text=await response.text()
+   assert.ok(!text.includes(email)&&!text.includes('provider-9876543210'))
+   return JSON.parse(text)
+ }
+ for(const cookie of ['',student]){
+   assert.equal((await fetch(origin+'/admin/orders',{headers:{cookie},redirect:'manual'})).status,302)
+   assert.equal((await lookup({},cookie)).status,403)
+ }
+ assert.equal((await lookup({},admin,'https://other.test')).status,403)
+ for(const input of [{state:'invalid'},{from:'2026-02-30'},{page:'-1'},{email:'bad'},
+   {from:'2026-02-02',to:'2026-02-01'},{number:'%'}])assert.equal((await lookup(input)).status,400)
+ assert.equal((await find({})).total,0)
+ const day='2026-02-01',start=Date.parse(day+'T00:00:00+08:00')/1000
+ const original=await submit(db,'examples/layout')
+ const current=await submit(db,'examples/layout',original)
+ await db.run("UPDATE courses SET status=IF(id=?,'live','offline')",current)
+ await db.run(`INSERT INTO orders(id,email,course,amount,state,created,paid,provider_id)
+   VALUES('first',?,?,3900,'paid',?,?, 'provider-9876543210')`,email,original,start,start+20)
+ await db.run(`INSERT INTO payment_events(order_id,occurred,payment_time,source,outcome)
+   VALUES('first',?,?,'notify','credited')`,start+20,start+5)
+ await db.run(`INSERT INTO refunds(id,order_id,amount,state,reason,created,updated)
+   VALUES('partial','first',900,'success','退差价',?,?)`,start+50,start+50)
+ await db.run(`INSERT INTO orders(id,email,amount,state,created,paid) VALUES
+   ('a',?,4900,'paid',?,?),('b',?,4900,'paid',?,?),('c',?,4900,'closed',?,?)`,
+   email,start-1,start,email,start+86399,start+86400,email,start+86400,start+86401)
+ const filter={email:email.toUpperCase(),from:day,to:day}
+ const result=await find(filter)
+ assert.deepEqual(result.items.map(o=>o.id),['b','first'])
+ const row=(await find({...filter,number:'provider-9876543210',state:'partial'})).items[0]
+ assert.equal(row.email,'p***@example.test')
+ assert.equal(row.trade,'****3210')
+ assert.equal(row.course,original)
+ assert.equal(row.liveId,current)
+ assert.equal(row.returned,900)
+ assert.equal(row.paymentTime,start+5)
+ assert.equal(row.paid,start+20)
+ assert.equal((await find({number:'first',state:'paid'})).total,1)
+ assert.equal((await find({number:'first',state:'refunded'})).total,0)
+ assert.equal((await find({state:'refunded'})).items[0].id,'c')
+ const month=30*86400
+ assert.equal(result.items[0].period.start,start+month)
+ assert.equal(result.items[0].period.until,await expiry(db,email))
+ await db.run("UPDATE orders SET state='refunded' WHERE id='a'")
+ const card=(await find({number:'b'})).items[0]
+ assert.equal(card.period.start,start+86400)
+ assert.equal(card.period.until,await expiry(db,email))
+ assert.equal((await find({number:'a'})).items[0].period,null)
+ for(const path of ['/admin','/admin/orders']){
+   const html=await (await fetch(origin+path,{headers:{cookie:admin}})).text()
+   assert.ok(html.includes('p***@example.test'))
+   assert.ok(!html.includes(email)&&!html.includes('provider-9876543210'))
+ }
+ await db.prisma.order.createMany({data:Array.from({length:105},(_,i)=>({
+   id:'old'+String(i).padStart(3,'0'),email,amount:4900,state:'pending',created:BigInt(start-86400)
+ }))})
+ const ids=[]
+ for(let page=1;page<=6;page++){
+   const r=await find({state:'expired',page})
+   assert.equal(r.total,105)
+   assert.equal(r.pages,6)
+   assert.equal(r.items.length,page===6?5:20)
+   ids.push(...r.items.map(o=>o.id))
+ }
+ assert.equal(new Set(ids).size,105)
+ assert.equal(ids[104],'old000')
+ assert.equal((await find({number:'old000'})).total,1)
+ assert.equal((await find({state:'pending'})).total,0)
+})
+
 test('EDU-02 同标识修订、课时变更、并发审核、历史意见和恢复',async t=>{
  const db=await database()
  t.after(()=>db.close())
@@ -175,7 +259,7 @@ test('EDU-02 同标识修订、课时变更、并发审核、历史意见和恢�
  assert.equal((await get(second,'?base='+other)).status,400)
  assert.match(await (await get(second)).text(),/内容变更/)
  const responses=await Promise.all([post(second,revision),post(third,revision)])
- assert.deepEqual(responses.sort(),[302,409])
+ assert.deepEqual(responses.toSorted(),[302,409])
  const winner=responses[0]===302?second:third
  const loser=winner===second?third:second
  assert.deepEqual(await db.all("SELECT id FROM courses WHERE status='live'"),[{id:winner}])
@@ -336,10 +420,10 @@ test('SEC-02 正式管理员验证器、重放限制、授权过期、撤销与�
  const action={status:'live',reason:'审核通过',revision:'0:0'}
  const ref=hash(hash('reader'))
  for(const cookie of [reader,first]){
-   for(const path of ['/admin/security','/admin/payments/2026-12-19','/admin','/admin/studio','/admin/studio/lesson','/admin/studio/publish','/api/admin/studio/lesson','/admin/versions/'+course]){
+   for(const path of ['/admin/orders','/admin/security','/admin/payments/2026-12-19','/admin','/admin/studio','/admin/studio/lesson','/admin/studio/publish','/api/admin/studio/lesson','/admin/versions/'+course]){
      assert.equal((await request(cookie,path)).status,302)
    }
-   for(const path of ['/review/'+course,'/admin/refund/other','/admin/revoke/'+ref]){
+   for(const path of ['/api/admin/orders','/review/'+course,'/admin/refund/other','/admin/revoke/'+ref]){
      assert.equal((await request(cookie,path,action)).status,403)
    }
    assert.equal((await request(cookie,'/content/'+course+'/2')).status,404)

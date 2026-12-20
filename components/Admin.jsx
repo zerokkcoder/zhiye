@@ -3,7 +3,7 @@ import {date,money} from './Orders'
 
 export function Admin({courses,requests,today}){
   const labels={pending:'待审核',live:'已上架',offline:'已下架',rejected:'已退回'}
-  return <><div className="bar"><h2>课程审核</h2><a className="btn" href="/admin/studio">制课工作坊 ↗</a></div>
+  return <><div className="bar"><h2>课程审核</h2><div className="admin-links"><a className="btn dark" href="/admin/orders">订单检索</a><a className="btn" href="/admin/studio">制课工作坊 ↗</a></div></div>
     <p>点击标题预览课时，进入版本页查看差异、审核意见和恢复选项。</p>
     {courses.map(row=><div key={row.id} className="row">
       <div><small>#{row.id}　{labels[row.status]} · {money(row.price)} · {row.slug}</small>

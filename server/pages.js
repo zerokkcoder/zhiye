@@ -1,17 +1,10 @@
+import {maskEmail,orderState} from './orderSearch.js'
 import {reject} from './http.js'
 
 const select={id:true,slug:true,title:true,category:true,intro:true,price:true,art:true,status:true}
 // A QR deadline only changes presentation. Payment can still arrive afterwards.
 const orders=`SELECT o.id,o.email,o.amount,o.created,c.title,k.order_id IS NOT NULL AS linked,
-  CASE
-    WHEN o.state='closed' AND o.paid IS NOT NULL THEN 'refunded'
-    WHEN o.state<>'pending' THEN o.state
-    WHEN k.lease_until>UNIX_TIMESTAMP() THEN 'preparing'
-    WHEN k.valid_until>UNIX_TIMESTAMP() THEN 'pending'
-    WHEN k.valid_until=0 THEN 'failed'
-    WHEN k.valid_until IS NOT NULL OR o.created<=UNIX_TIMESTAMP()-900 THEN 'expired'
-    ELSE 'pending'
-  END AS state
+  ${orderState} AS state
   FROM orders o LEFT JOIN courses c ON c.id=o.course LEFT JOIN checkouts k ON k.order_id=o.id`
 
 export async function catalog({db,viewer}){
@@ -33,6 +26,7 @@ export async function library({db,viewer}){
 
 export async function dashboard({db,viewer}){
   const {prisma,all}=db
+  const masked=rows=>rows.map(row=>({...row,email:maskEmail(row.email)}))
   return {
     today:new Date(Date.now()+28800000).toISOString().slice(0,10),
     requests:await all(`SELECT r.id,r.order_id,r.state,r.amount,r.reason,r.note,r.created,r.attempts,
@@ -40,12 +34,12 @@ export async function dashboard({db,viewer}){
       o.amount-COALESCE((SELECT SUM(f.amount) FROM refunds f WHERE f.order_id=o.id AND f.state='success'),0) AS remaining
       FROM refunds r JOIN orders o ON o.id=r.order_id LEFT JOIN courses c ON c.id=o.course
       WHERE r.active_order IS NOT NULL OR r.updated>=UNIX_TIMESTAMP()-30*86400
-      ORDER BY r.active_order IS NULL,r.updated DESC`),
+      ORDER BY r.active_order IS NULL,r.updated DESC`).then(masked),
     courses:await prisma.course.findMany({select:{id:true,slug:true,title:true,price:true,status:true,reason:true,reviewer:true},orderBy:{id:'desc'}}),
     orders:await all(`SELECT history.*,p.attempts,p.last_at,p.next_at,p.result,
       p.result='running' AND p.last_at<UNIX_TIMESTAMP()-60 AS interrupted
-      FROM (${orders} ORDER BY o.created DESC LIMIT 100) history
-      LEFT JOIN payment_checks p ON p.order_id=history.id ORDER BY history.created DESC`)
+      FROM (${orders} ORDER BY o.created DESC,o.id DESC LIMIT 10) history
+      LEFT JOIN payment_checks p ON p.order_id=history.id ORDER BY history.created DESC,history.id DESC`).then(masked)
   }
 }
 
