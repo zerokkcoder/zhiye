@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {database,fixtures} from './fixtures.js'
 import {site,closeRenderer} from './http.js'
-import {submit} from '../server/import.js'
+import {createCourse} from '../studio/create.js'
+import {checkCourse,submit} from '../server/import.js'
 import {alipay,notify,expiry,refundGateway,closeTrade,refreshOrder} from '../server/payment.js'
 import {once} from 'node:events'
 import {createServer,request} from 'node:http'
@@ -12,7 +13,7 @@ import {backfillChecks,recoverOrders,startRecovery} from '../server/recovery.js'
 import {readBill,compare,csv} from '../components/billing.js'
 import {SMTPServer} from 'smtp-server'
 import {Secret,TOTP} from 'otpauth'
-import {mkdirSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync,rmSync,symlinkSync,linkSync} from 'node:fs'
+import {readFileSync,mkdirSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync,rmSync,symlinkSync,linkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareLesson} from '../server/lesson.js'
@@ -138,6 +139,63 @@ test('正式当面付从环境变量读取密钥并拒绝应用公钥和错误�
  pay.query=async()=>({...data,total_amount:'19.0'})
  assert.ok(await notify(db,pay,body))
  assert.equal(credits,1)
+})
+
+test('EDU-01 创建独立课程，预检与提交共用规则，审核后首节可试听',async t=>{
+ const slug='edu-'+crypto.randomUUID()
+ for(const name of ['../escape','admin','nul','BAD'])assert.throws(()=>createCourse(name))
+ const dir=createCourse(slug)
+ t.after(()=>rmSync(dir,{recursive:true,force:true}))
+ const file=join(dir,'course.json')
+ const c=JSON.parse(readFileSync(file,'utf8'))
+ assert.equal(c.slug,slug)
+ assert.throws(()=>checkCourse(dir),/course.json.*title/)
+ writeFileSync(file,'{')
+ assert.throws(()=>checkCourse(dir),/JSON 格式错误/)
+ Object.assign(c,{title:'金额换算',intro:'为课程定价',category:'应用'})
+ const save=()=>writeFileSync(file,JSON.stringify(c))
+ save()
+ assert.throws(()=>createCourse(slug),/未覆盖/)
+ assert.throws(()=>checkCourse(dir),/priceFen/)
+ c.priceFen=3990
+ save()
+ assert.throws(()=>checkCourse(dir),/lessons.0.*title/)
+ c.lessons[0].title='认识分'
+ c.lessons[1].title='换算'
+ save()
+ assert.throws(()=>checkCourse(dir),/第 1 节.*0001-start.html.*文件不存在/)
+ const lesson=readFileSync(join(dir,'reference/lesson.html'),'utf8')
+ const first=join(dir,'lessons',c.lessons[0].file)
+ writeFileSync(first,lesson.replace('check.js','missing.js'))
+ assert.throws(()=>checkCourse(dir),/assets.*missing.js.*不存在/)
+ writeFileSync(first,lesson)
+ const second=join(dir,'lessons',c.lessons[1].file)
+ writeFileSync(second,'<script>fetch("/")</script>')
+ const db=await database()
+ t.after(()=>db.close())
+ assert.throws(()=>checkCourse(dir),/第 2 节.*网络/)
+ await assert.rejects(submit(db,dir),/第 2 节.*网络/)
+ assert.equal(await db.prisma.course.count(),0)
+ writeFileSync(second,'<p>独立换算</p>')
+ writeFileSync(join(dir,'learning-records','0001-private.md'),'私有笔记')
+ const course=checkCourse(dir)
+ assert.equal(course.price,3990)
+ assert.match(course.lessons[0].html,/data-feedback/)
+ assert.doesNotMatch(JSON.stringify(course),/私有笔记|\.\.\/assets/)
+ const id=await submit(db,dir)
+ assert.equal((await db.get('SELECT status FROM courses WHERE id=?',id)).status,'pending')
+ const server=createServer().listen(0,'127.0.0.1')
+ await once(server,'listening')
+ t.after(()=>server.close())
+ const origin='http://127.0.0.1:'+server.address().port
+ const session=fixtures(db,server,origin)
+ const cookie=await session('admin@example.com')
+ const url=origin+'/content/'+id
+ assert.equal((await fetch(url+'/1')).status,404)
+ assert.equal((await fetch(origin+'/review/'+id,{method:'POST',headers:{origin,cookie},
+   body:new URLSearchParams({status:'live',reason:''}),redirect:'manual'})).status,302)
+ assert.match(await (await fetch(url+'/1')).text(),/3990 分/)
+ assert.equal((await fetch(url+'/2')).status,403)
 })
 
 test('SEC-03 限制课件目录、链接文件、类型、字节总量与外部依赖',async t=>{

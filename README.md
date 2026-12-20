@@ -145,13 +145,47 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 
 ## 用 /teach 制作新课程
 
-打开 [制课工作坊](studio/lessons/0001-first-course.html) 生成提示词，参照 [AI Hero 说明](https://www.aihero.dev/skills-teach)。本机已安装 teach。新机器可使用 `npx skills@latest add mattpocock/skills --skill=teach` 安装。
+### 在新机器上准备
 
-1. 在 private/ 下按主题建立独立文件夹，使用编程助手打开该课目录。输入 /teach 和目标学员、任务、反馈方式。Codex 中可从技能菜单选 $teach，或直接指明本机技能文件。先试做第一节，记录真实的卡点，下一次从该目录继续。
-2. 按 [示例](examples/layout/course.json) 制作 course.json。这是本站要求的额外文件。slug 唯一标识课程，不同课不能复用。修订同一课程时保持 slug 不变。priceFen 为人民币分。art 1、2、3 分别对应布局、摄影、对话封面。
-3. 至少两课，按照清单顺序，第一节免费。只导入 lessons/0001-name.html 这类文件。共享组件请严格按示例使用 `<link rel="stylesheet" href="../assets/base.css">` 和 `<script src="../assets/check.js"></script>`。导入器将其内嵌。课件在受限 iframe 中运行，只允许内联脚本、样式和 data 图片。将速查表内容整理到课内，跨课导航交给网站，外部参考链接供学员复制。不要放密钥、聊天记录、个人数据或未获商用授权的素材。
-4. 回到网站根目录，执行 `npm run import -- ./examples/photo`，更换末尾路径即可提交自己的课。在管理后台按编号预览后审核。每次导入新增待审版本。审核前旧课保持原状，审核通过时切换在架版本。买断订单按 slug 继承。
-5. 只允许可信的本地作者操作导入命令。管理员审核需检查脚本、事实来源、版权、移动端效果、错误答案提示和定价。已授权的学员能查看 HTML 源码，不能依赖前端隐藏答案或防复制。
+安装 Node.js 24.12 或更高版本，取得完整仓库，进入项目根目录运行 `npm ci --include=dev`。参考 [AI Hero 的说明](https://www.aihero.dev/skills-teach)，在支持技能的编程助手中安装 teach。安装命令为 `npx skills@latest add mattpocock/skills --skill=teach`。已安装时可跳过。
+
+用浏览器打开本地 [制课工作坊](studio/lessons/0001-first-course.html)，选择主题或自定义目标。页面会生成起课、试学后续课和整理发布稿三段提示词，以及对应目录的命令。以下以 grid-cards 为例。创建和预检均可离线运行，无需 .env 或 MySQL。
+
+### 创建与试学
+
+```sh
+npm run course:new -- grid-cards
+```
+
+命令创建 `private/grid-cards/`，已有同名目录会停止，避免覆盖原稿。用编程助手打开这个新目录，在支持斜杠命令的工具中使用 /teach。在 Codex 中可选择 $teach 并粘贴提示词正文。先试做第一课，故意答错并重试，记录真正卡住的地方，再请助手根据反馈制作下一节。
+
+| 相对课程目录的位置 | 用途 |
+| --- | --- |
+| `course.json` | 拾页发布清单，手动确认 slug、标题、分类、简介、价格、封面和课时顺序 |
+| `lessons/` | 每课一个 HTML 文件，例如 0001-start.html、0002-practice.html |
+| `assets/` | 可复用的 base.css 和 check.js，发布时内嵌引用的资源 |
+| `reference/lesson.html` | 可直接打开的互动练习样板，可改写后放入 lessons |
+| `MISSION.md`、`RESOURCES.md`、`NOTES.md`、`learning-records/` | 由 teach 按需记录目标、来源、偏好和试学结果，保留在本地 |
+
+对照[完整清单样例](examples/layout/course.json)和[字段速查表](studio/reference/publish.html)补全课程。新建清单留空部分字段，价格初值 0 不能提交。价格使用整数分，3900 表示 39 元。首项免费，后续课时需要权益。修订原课程保留 slug，买断权益按 slug 继承，新主题必须使用不同 slug。
+
+### 预检、提交与审核
+
+回到仓库根目录。只想熟悉流程时，可先运行 `npm run course:check -- ./examples/layout`。检查自己的课程时运行以下命令。
+
+```sh
+npm run course:check -- ./private/grid-cards
+```
+
+预检按导入规则解析清单、读取文件、内嵌资源并检查体积和脚本。根据错误中的字段或课时文件名修正后重跑。把必要的速查内容放在课内，去除本地跨页跳转，导航由网站提供。不要把聊天记录、个人信息、密钥或未获授权的素材放入课件。检查输出的价格和免费课顺序。
+
+仅在有导入权限的可信项目环境执行提交。若在另一台机器上制课，安全复制 course.json、lessons 和 assets 到目标项目的同名私有目录，重新预检。按安装章节完成数据库迁移、管理员绑定和站点启动，核对导入环境的 .env 和数据库账号后执行。
+
+```sh
+npm run import -- ./private/grid-cards
+```
+
+每次提交生成一个新的待审编号，原版在审核期间继续可用。访问 `/login?admin=1` 完成邮箱和动态码验证，进入 `/admin` 按编号预览。人工核对事实来源、版权、脚本、移动端效果、错误答案提示和定价，再决定上架或填写退回意见。退出管理账号验证首节试听和后续课时锁定，再用已有权益的账号核对完整内容。已授权学员能查看 HTML 源码，不能依赖前端隐藏答案或防复制。
 
 ### 课件导入与隔离
 

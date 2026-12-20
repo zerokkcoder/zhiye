@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>把元换成分</title>
+  <link rel="stylesheet" href="../assets/base.css">
+</head>
+<body>
+<main>
+  <small>练习样板　/　金额换算</small>
+  <h1>把元换成分</h1>
+  <p>填写课程价格时，先把金额换算成整数分。1 元等于 100 分，所以 12.50 元是 1250 分。</p>
+  <section>
+    <h2>一门课程定价 39.90 元，priceFen 应填多少？</h2>
+    <button type="button" data-feedback="再试一次。399 分只有 3.99 元，先算 39 元是多少分。">399 分</button>
+    <button type="button" data-feedback="正确。39 元是 3900 分，加上 90 分得到 3990 分。">3990 分</button>
+    <output aria-live="polite">选择答案查看解析，可以反复尝试。</output>
+  </section>
+  <details><summary>换个价格试试，19.05 元是多少分？</summary>
+    <p>19 × 100 + 5 = 1905 分。小数部分是 5 分。</p>
+  </details>
+  <footer>依据为《中华人民共和国人民币管理条例》第四条。试学时可以把你的换算步骤发给助手追问。</footer>
+</main>
+<script src="../assets/check.js"></script>
+</body>
+</html>

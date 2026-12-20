@@ -1,0 +1,12 @@
+{
+  "slug": "my-course",
+  "title": "",
+  "category": "",
+  "intro": "",
+  "priceFen": 0,
+  "art": 1,
+  "lessons": [
+    {"title": "", "file": "0001-start.html"},
+    {"title": "", "file": "0002-practice.html"}
+  ]
+}

@@ -1,8 +1,24 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>课程上架速查</title><link rel="stylesheet" href="../assets/guide.css">
-<body><small>拾页制课工作坊　/　速查</small><h1>从课件到上架</h1>
-<p>对照 <a href="../../examples/layout/course.json">真实课程清单</a> 检查 slug、标题、分类、简介、价格和课时。priceFen 按人民币分填写，3900 表示 39 元。art 取 1、2 或 3。第一项免费，至少两项。</p>
-<p>从网站根目录运行下面的 PowerShell 命令。将最后一段换成课程所在路径。</p>
-<pre>npm run import -- ./examples/photo</pre>
-<p>打开 网站 /login?admin=1 → 邮箱及动态码验证 → 管理后台。按编号找到新版本，点标题预览，审核通过才上架。退回需填意见，修改后重新提交。</p>
-<p>退出管理员，试学首课。确认未授权时第二课无法打开。使用已有购买权益的学员账号登录，再从「我的学习」检查完整内容。已购买的课程需要用另一门未购课程验证锁定状态。</p>
-<p><a href="../lessons/0001-first-course.html">返回第一课</a></p></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>课程上架速查</title><link rel="stylesheet" href="../assets/guide.css">
+<body><small>拾页制课工作坊　/　速查</small>
+<h1>从课件到上架</h1>
+<p>从项目根目录创建目录。以下命令以 grid-cards 为例，实际使用时替换为自己的标识。</p>
+<pre>npm run course:new -- grid-cards</pre>
+<p>在新目录使用 /teach，完成至少两节课。<a href="../template/course.json">空白清单</a>的价格初始为 0，提交前必须改为实际售价。可对照<a href="../../examples/layout/course.json">完整清单</a>填写。</p>
+<ul>
+<li>slug 使用小写英文、数字和短横线，最多 60 个字符。仅同一课程换版时复用。</li>
+<li>title、category 和 intro 上限分别为 50、12、240 个字符。</li>
+<li>priceFen 是人民币分，整数 1 到 10000000。3900 表示 39 元。art 取 1、2 或 3，分别对应布局、摄影、对话。</li>
+<li>lessons 有 2 至 200 项，首项免费。每项 title 最多 80 个字符，file 只写文件名，如 0001-start.html，不得重复。只按清单顺序发布。</li>
+</ul>
+<h2>检查</h2>
+<pre>npm run course:check -- ./private/grid-cards</pre>
+<p>根据报错定位字段、课时或资源。确认课件能离线运行，去掉本地跳转和网络依赖。检查手机排版、答错后的解释、引用来源及商用授权。</p>
+<h2>提交审核</h2>
+<p>先核对 .env 指向的数据库与导入账号。每次提交都会生成新版本。</p>
+<pre>npm run import -- ./private/grid-cards</pre>
+<p>打开站点 /login?admin=1，完成邮箱和动态码验证。在 /admin 按编号找到课程，点击标题预览全部课时。确认后上架，或填写退回意见，修改后重新提交。</p>
+<p>退出管理员，验证首课可试听、第二课锁定。用已有购买权益的账号从「我的学习」检查完整内容。</p>
+<p><a href="../lessons/0001-first-course.html">返回工作坊</a></p></body></html>

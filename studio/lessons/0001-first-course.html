@@ -1,22 +1,43 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第一课 · 把一个主题变成可售课程</title><link rel="stylesheet" href="../assets/guide.css">
-<body><small>拾页制课工作坊　/　01</small><h1>把一个主题变成可售课程</h1>
-<p><a href="https://www.aihero.dev/skills-teach">AI Hero 的 /teach</a> 会在当前目录持续教你一个主题。制作公众课程时，先把自己放到目标学员的位置，再把试学后的讲解改写成独立教材。每门课新建一个文件夹，避免混用不同学员的学习记录。</p>
-<h2>1　先定义一个看得见的结果</h2>
-<p>“学会摄影”很难验收。“用两张同机位照片展示快门对水流的影响”可以让学员自己检查成果。选一个例子，再按你的想法修改。</p>
-<select aria-label="示例"><option>摄影</option><option>编程</option><option>英语</option></select>
-<label>目标学员<input id="audience"></label><label>学完能做到<input id="goal"></label><label>练习怎样反馈<input id="feedback"></label>
-<h2>2　在新课程目录启动技能</h2>
-<p>用 Codex 打开新目录。在支持斜杠命令的工具中使用 /teach，Codex 技能菜单中可选 $teach。若菜单里没有它，明确要求读取本机 ~/.agents/skills/teach/SKILL.md 并按该技能执行。</p>
-<textarea readonly rows="8" aria-label="起课提示词"></textarea><button>复制起课提示词</button>
-<h2>3　先试学，再扩写</h2>
-<p>回答技能追问，核对 MISSION.md 里的学习目标和 RESOURCES.md 的来源。打开 lessons 下的第一课，故意答错一次，检查提示能否帮你改正。把试学结果告诉助手，再发下面这段。</p>
-<pre>请根据我的实际试做反馈修订第一课。接着制作第二课，让学员在新场景中独立应用第一课的方法。先让学员作答，再提供解释和重试。用通用称呼，删除私人经历和聊天内容。每课给出可核查的原始资料。请逐课推进，不要虚构学习记录。</pre>
-<h2>4　转换为本站课程</h2><p>完成全部课时后，发送下面的项目指令。course.json 是本站自定义清单，需额外创建。</p>
-<pre>参考 拾页项目根目录下的 examples/layout/course.json 创建本课程的 course.json，使用独立英文 slug，按教学顺序列出课时，首节免费。先列出定价和文件清单给我检查。把需要的速查资料放在对应课内，移除本地跨页链接及个人笔记。用本地 assets 中的 CSS 和 JS，按样例的引用格式生成。检查版权、来源和每个互动答案。</pre>
-<p><a href="../reference/publish.html">查看导入和审核速查表 →</a></p>
-<h2>自测</h2><p>改好已上线课程的第二节，怎样让老学员在审核期间继续学习原版？</p>
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拾页制课工作坊 · 首课发布</title>
+<link rel="stylesheet" href="../assets/guide.css">
+<body>
+<small>拾页　/　制课工作坊</small>
+<h1>把一个主题做成互动课程</h1>
+<p>先选一个能当场检验的学习成果，再用 <a href="https://www.aihero.dev/skills-teach">AI Hero 的 /teach</a> 逐节试学。这里生成的命令和提示词只在本页显示，刷新后会重置。</p>
+<h2>01　定义学习成果</h2>
+<label>从一个主题开始
+<select><option>摄影</option><option>编程</option><option>英语</option><option>自定义</option></select></label>
+<label>课程标识 slug<input id="slug" maxlength="60" autocomplete="off" spellcheck="false"></label>
+<label>目标学员<input id="audience"></label>
+<label>学完能做到<input id="goal"></label>
+<label>练习怎样反馈<input id="feedback"></label>
+<p id="error" role="alert"></p>
+<h2>02　建立独立的课程目录</h2>
+<p>在已安装依赖的项目根目录运行第一条命令。已有课程直接打开原目录。每门新课使用不同的标识。</p>
+<pre id="create"></pre>
+<p>用编程助手打开 <code id="dir"></code>。在技能菜单选择 <code>$teach</code>，或在支持斜杠命令的客户端粘贴下方全文。第一次使用可按 <a href="../../README.md">安装说明</a> 准备工具。</p>
+<h2>03　逐节试学，再整理清单</h2>
+<div class="steps" role="group" aria-label="提示词阶段">
+<button data-step="0" aria-pressed="true">起课</button>
+<button data-step="1">试学后续课</button>
+<button data-step="2">整理发布稿</button>
+</div>
+<textarea readonly rows="10" aria-label="制课提示词"></textarea>
+<button id="copy">复制提示词</button>
+<p>打开第一课，答错一次并重试。把你实际卡住的步骤写进续课提示词。第二课完成后再整理发布稿。<a href="../template/reference/lesson.html">试做练习样板</a></p>
+<h2>04　检查与审核</h2>
+<p>回到项目根目录，先运行预检。它会列出定价和试听顺序，且不会写入数据库。</p>
+<pre id="check"></pre>
+<p>核实资料、商用授权、定价和移动端体验，确认目标数据库正确后单独运行提交命令。</p>
+<pre id="submit"></pre>
+<p>记录待审编号，登录管理后台预览，再决定是否上架。<a href="../reference/publish.html">查看清单和上架速查表 →</a></p>
+<h2>自测</h2>
+<p>改好已上线课程的第二节，怎样让老学员在审核期间继续学习原版？</p>
 <button data-result="更换 slug 会把它当作另一门课，旧购买记录无法继承。">更换标识，重新提交</button>
-<button data-result="正确。新版本先待审，审核通过后原版下架，买断权益按 slug 继承。">保留标识，重新提交</button><p id="result" aria-live="polite"></p>
-<p>有疑问时把你的提示词、练习或导入错误发给助手，继续追问。</p>
-<script src="../assets/prompt.js"></script></body></html>
+<button data-result="正确。新版本先待审，审核通过后原版下架，买断权益按 slug 继承。">保留标识，重新提交</button>
+<p id="result" aria-live="polite"></p>
+<script src="../assets/prompt.js"></script>
+</body></html>
