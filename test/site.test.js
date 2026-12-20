@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {database} from '../server/db.js'
 import {site} from '../server/index.js'
 import {submit} from '../server/import.js'
-import {notify,expiry,sandboxPay,refreshOrder} from '../server/payment.js'
+import {alipay,notify,expiry,sandboxPay,refreshOrder} from '../server/payment.js'
 import {once} from 'node:events'
 import {createServer} from 'node:http'
 import {createHash,generateKeyPairSync,sign} from 'node:crypto'
@@ -16,6 +16,50 @@ import {mkdirSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync,rmSync,symlinkS
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareLesson} from '../server/lesson.js'
+
+test('正式当面付从环境变量读取密钥并拒绝应用公钥和错误配置',async()=>{
+ const app=generateKeyPairSync('rsa',{modulusLength:2048})
+ const gateway=generateKeyPairSync('rsa',{modulusLength:2048})
+ const encode=(key,type)=>key.export({format:'der',type}).toString('base64')
+ const env={PAYMENT:'alipay',ORIGIN:'https://example.test',ALIPAY_APP_ID:'1234567890123456',
+   ALIPAY_SELLER_ID:'2088000000000000',ALIPAY_PRIVATE_KEY:encode(app.privateKey,'pkcs8'),
+   ALIPAY_PUBLIC_KEY:encode(gateway.publicKey,'spki')}
+ assert.equal(alipay({PAYMENT:'off'}),null)
+ for(const key of ['ALIPAY_PRIVATE_KEY','ALIPAY_PUBLIC_KEY']){
+   for(const value of ['',undefined,'/tmp/key.pem'])assert.throws(()=>alipay({...env,[key]:value}),/Base64/)
+ }
+ assert.throws(()=>alipay({...env,ALIPAY_PUBLIC_KEY:encode(app.publicKey,'spki')}),/应用公钥/)
+ const fields={app_id:env.ALIPAY_APP_ID,seller_id:env.ALIPAY_SELLER_ID}
+ const content='app_id='+fields.app_id+'&seller_id='+fields.seller_id
+ const signature=sign('RSA-SHA256',Buffer.from(content),gateway.privateKey).toString('base64')
+ const signed={...fields,sign_type:'RSA2',sign:signature}
+ assert.ok(alipay(env).verify(signed))
+ assert.equal(alipay({...env,ALIPAY_SELLER_ID:'2088111111111111'}).verify(signed),false)
+ assert.throws(()=>alipay({...env,ALIPAY_SELLER_ID:env.ALIPAY_APP_ID}),/PID/)
+ const pay=alipay({...env,ALIPAY_SELLER_ID:undefined})
+ assert.ok(pay.verify(signed))
+ const data={...fields,out_trade_no:'order1',trade_no:'tx1',total_amount:'19.00',trade_status:'TRADE_SUCCESS'}
+ const raw=Object.keys(data).sort().map(k=>k+'='+data[k]).join('&')
+ const body={...data,sign_type:'RSA2',sign:sign('RSA-SHA256',Buffer.from(raw),gateway.privateKey).toString('base64')}
+ let queries=0,credits=0
+ const db={run:async()=>{},transaction:fn=>fn({
+   get:async()=>({id:'order1',amount:1900,state:credits?'paid':'pending'}),
+   run:async sql=>{if(sql.includes("SET state='paid'"))credits++}
+ })}
+ pay.query=async()=>{queries++;return data}
+ assert.equal(await notify(db,pay,{...body,sign:'bad'}),false)
+ assert.equal(queries,0)
+ for(const mismatch of [{out_trade_no:'other'},{trade_no:'other'},{total_amount:'1.00'},{trade_status:'WAIT_BUYER_PAY'}]){
+   pay.query=async()=>({...data,...mismatch})
+   assert.equal(await notify(db,pay,body),false)
+ }
+ pay.query=async()=>({gateway:'error'})
+ assert.equal(await notify(db,pay,body),false)
+ assert.equal(credits,0)
+ pay.query=async()=>({...data,total_amount:'19.0'})
+ assert.ok(await notify(db,pay,body))
+ assert.equal(credits,1)
+})
 
 test('SEC-03 限制课件目录、链接文件、类型、字节总量与外部依赖',async t=>{
  mkdirSync('private',{recursive:true})

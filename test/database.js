@@ -12,7 +12,7 @@ import {expiry} from '../server/payment.js'
 const {MYSQL_HOST:host,MYSQL_PORT:port,MYSQL_PASSWORD:password,MYSQL_BIN:bin}=process.env
 assert.ok(host==='127.0.0.1'&&port==='33386'&&bin&&password&&process.argv[2]==='--disposable')
 const config={host,port:Number(port),user:'root',password,
-  serverPublicKey:readFileSync(process.env.MYSQL_SERVER_PUBLIC_KEY)}
+  allowPublicKeyRetrieval:true}
 const root=await mysql.createConnection(config)
 const name='ops'+randomBytes(6).toString('hex'),copy=name+'copy'
 const sql=file=>readFileSync(new URL('../server/'+file+'.sql',import.meta.url),'utf8').split(';').filter(q=>q.trim())
@@ -85,7 +85,7 @@ try{
   const app=name+'app',pass=await account(app)
   for(const grant of sql('grants'))await root.query(grant.replaceAll('zhiye_app',app).replaceAll('zhiye.',name+'.'))
   const db=await database('production',{MYSQL_DATABASE:name,MYSQL_HOST:host,MYSQL_PORT:port,
-    MYSQL_USER:app,MYSQL_PASSWORD:pass,MYSQL_SERVER_PUBLIC_KEY:process.env.MYSQL_SERVER_PUBLIC_KEY})
+    MYSQL_USER:app,MYSQL_PASSWORD:pass})
   try{
     for(const q of ['CREATE TABLE forbidden(id INT)','DELETE FROM orders WHERE 0','UPDATE schema_migrations SET version=0 WHERE 0','DELETE FROM payment_events WHERE 0'])
       await assert.rejects(db.run(q),{code:'ER_TABLEACCESS_DENIED_ERROR'})

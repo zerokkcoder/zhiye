@@ -85,14 +85,27 @@ async function precreate(sdk,id,amount,subject,notifyUrl){
 
 export function alipay(env) {
   if(env.PAYMENT !== 'alipay') return null
-  if(!env.ALIPAY_APP_ID || !env.ALIPAY_SELLER_ID || !env.ORIGIN?.startsWith('https://'))
-    throw Error('检查支付宝应用、卖家 ID 和 HTTPS 域名')
-  const alipayPublicKey=readFileSync(env.ALIPAY_PUBLIC_FILE,'ascii').trim()
-  if(!alipayPublicKey)throw Error('支付宝验签公钥不能为空')
+  const seller=env.ALIPAY_SELLER_ID?.trim()
+  if(!/^\d{16}$/.test(env.ALIPAY_APP_ID||'') || !env.ORIGIN?.startsWith('https://'))
+    throw Error('检查支付宝应用 ID 和 HTTPS 域名')
+  if(seller&&!/^2088\d{12}$/.test(seller))throw Error('请核对商户 PID，未指定时留空')
+  const privateKey=env.ALIPAY_PRIVATE_KEY?.trim()
+  const alipayPublicKey=env.ALIPAY_PUBLIC_KEY?.trim()
+  let app,platform
+  try{
+    app=createPrivateKey({key:Buffer.from(privateKey,'base64'),type:'pkcs8',format:'der'})
+    platform=createPublicKey({key:Buffer.from(alipayPublicKey,'base64'),type:'spki',format:'der'})
+    if([app,platform].some(k=>k.asymmetricKeyType!=='rsa'||k.asymmetricKeyDetails.modulusLength!==2048)||
+      app.export({type:'pkcs8',format:'der'}).toString('base64')!==privateKey||
+      platform.export({type:'spki',format:'der'}).toString('base64')!==alipayPublicKey)
+      throw Error()
+  }catch{
+    throw Error('请检查 ALIPAY_PRIVATE_KEY 和 ALIPAY_PUBLIC_KEY，需为 RSA2 单行 Base64 正文')
+  }
+  if(platform.equals(createPublicKey(app)))throw Error('支付宝公钥不能填应用公钥')
   const sdk = new AlipaySdk({
     appId:env.ALIPAY_APP_ID, keyType:'PKCS8',
-    privateKey:readFileSync(env.ALIPAY_PRIVATE_FILE,'ascii'),
-    alipayPublicKey
+    privateKey,alipayPublicKey
   })
   return {
     query:id=>queryTrade(sdk,id),
@@ -101,9 +114,10 @@ export function alipay(env) {
     async create(id, amount, subject){
       return precreate(sdk,id,amount,subject,env.ORIGIN+'/alipay/notify')
     },
+    confirmByQuery:!seller,
     verify(body){
       return body.sign_type==='RSA2' && body.app_id===env.ALIPAY_APP_ID &&
-        body.seller_id===env.ALIPAY_SELLER_ID && sdk.checkNotifySignV2(body)
+        !!body.sign && !!body.seller_id && (!seller||body.seller_id===seller) && sdk.checkNotifySignV2(body)
     }
   }
 }
@@ -123,7 +137,24 @@ export async function notify(db, pay, body){
     await audit(db,'notify','unverified')
     return false
   }
-  try{return await settle(db,body,'notify',pay.sandbox===true)}
+  try{
+    // Without a pinned seller PID, confirm the notification against a signed
+    // query made with this merchant's credentials before touching the order.
+    if(pay.confirmByQuery){
+      const id=body.out_trade_no
+      if(!id||!body.trade_no||!/^\d+(\.\d{1,2})?$/.test(body.total_amount)){
+        await audit(db,'notify','invalid')
+        return false
+      }
+      const trade=await pay.query(id)
+      if(trade.out_trade_no!==id||trade.trade_no!==body.trade_no||
+        trade.trade_status!==body.trade_status||Number(trade.total_amount)!==Number(body.total_amount)){
+        await audit(db,'notify','unverified')
+        return false
+      }
+    }
+    return await settle(db,body,'notify',pay.sandbox===true)
+  }
   catch(error){
     await audit(db,'notify','exception')
     throw error

@@ -38,7 +38,7 @@ npm run dev
 
 ## MySQL 8.0 数据库升级
 
-升级范围为网站表结构，已有 MySQL 服务保持原版本。线上发布前核对 8.0 的具体补丁版本和安全维护安排。使用独立的 utf8mb4 库、InnoDB、至少 4 MiB 的 `max_allowed_packet`，同步两端时钟，数据库建议使用 UTC。远程连接设置 `MYSQL_SSL_CA` 为可信 CA 文件路径，`MYSQL_HOST` 须匹配证书。本机使用 caching_sha2_password 且无 TLS 时，可将 `MYSQL_SERVER_PUBLIC_KEY` 指向从可信渠道取得的服务器公钥文件。公钥仅保护密码交换，不能加密业务流量。
+升级范围为网站表结构，已有 MySQL 服务保持原版本。线上发布前核对 8.0 的具体补丁版本和安全维护安排。使用独立的 utf8mb4 库、InnoDB、至少 4 MiB 的 `max_allowed_packet`，同步两端时钟，数据库建议使用 UTC。本机连接使用 MYSQL_HOST=127.0.0.1，只有该回环地址允许驱动获取 MySQL 8 认证公钥，请确保本机端口仅由可信数据库监听。Linux 同机也可将 MYSQL_HOST 设置为 MySQL 套接字绝对路径（账号来源用 localhost）。远程连接使用与证书匹配的主机名，默认校验 TLS 证书，私有 CA 可通过 Node.js 的 NODE_EXTRA_CA_CERTS 加载。
 
 ### 发布顺序
 
@@ -65,7 +65,7 @@ mysql --login-path=restore --default-character-set=utf8mb4 zhiye_restore < "$dum
 
 回退时先停写并备份。用迁移账号执行 `npm run db:rollback`，仅支持 V2 → V1，删除上述三个专用索引并保留业务表和记录。确认 version 1 后配合兼容版本代码使用，当前版本需重新迁移到 V2 才可启动。出现数据损坏时恢复到新库，核对备份后的增量、支付宝交易及退款后再切换，避免覆盖新订单或重复退款。
 
-本机专项演练只用可销毁的 MySQL 8.0 实例，监听 127.0.0.1:33386，启用 TLS。单独设置 MYSQL_HOST、MYSQL_PORT、MYSQL_PASSWORD（临时 root）、MYSQL_SERVER_PUBLIC_KEY 和 MYSQL_BIN（客户端目录），运行 `node test/database.js --disposable`。脚本创建随机库和账号，完成后清理。日常 `npm test` 无需管理账号。
+本机专项演练只用可销毁的 MySQL 8.0 实例，监听 127.0.0.1:33386，启用 TLS。单独设置 MYSQL_HOST、MYSQL_PORT、MYSQL_PASSWORD（临时 root）和 MYSQL_BIN（客户端目录），运行 `node test/database.js --disposable`。脚本创建随机库和账号，完成后清理。日常 `npm test` 无需管理账号。
 
 ## 正式邮箱登录
 
@@ -167,7 +167,7 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 1. 将受信 HTTPS 隧道转发到本机 3211，只允许 POST /alipay/notify，保留原始 Host 和转发头。服务端拒绝通过代理访问体验登录。先验证外网访问 /login 返回 403，且无签名的回调返回 400、failure 和 X-Zy-Notify: sandbox。
 2. 启动前在当前 PowerShell 会话设置 `$env:SANDBOX_NOTIFY_URL='https://你的隧道域名/alipay/notify'`，然后执行 `npm run sandbox`。临时地址变化时重启服务并重新生成订单。测试结束后关闭临时隧道，清除该变量并重启沙箱服务，避免域名被重新分配。
 3. 只用新订单测试。保存二维码后关闭结算页，再使用沙箱买家扫码，不要点「重新查单」。以服务端 MySQL 的 sandbox_receipts 为准，trade_status 为 TRADE_SUCCESS 或 TRADE_FINISHED 且 first_credit=1 表示回调首次入账。first_credit=0 表示接收到了已验证的回调，但本次通知没有首次开通权益。deliveries 记录同一订单同一状态的通知次数。
-4. 以上仅验证沙箱。正式站使用 ORIGIN 下的 /alipay/notify，并额外匹配正式商户 PID。不要将沙箱配置用于正式收款。
+4. 以上仅验证沙箱。正式站使用 ORIGIN 下的 /alipay/notify，验签并核对 AppID。若未配置商户 PID，服务端用当前应用凭据调用 alipay.trade.query，验证响应签名及商户订单号、支付宝交易号、金额和状态的一致性。查单失败或结果不符时拒绝本次通知并等待重试。若配置 ALIPAY_SELLER_ID，则直接比对签名通知中的卖家 PID。不要将沙箱配置用于正式收款。
 
 沙箱与正式环境只使用[支付宝当面付扫码支付](https://opendocs.alipay.com/open/f540afd8_alipay.trade.precreate)，统一调用 alipay.trade.precreate，明确指定 product_code 为 FACE_TO_FACE_PAYMENT。这是普通当面付的默认值。当面付快捷版要求 OFFLINE_PAYMENT，当前未按快捷版配置。手机沙箱客户端无法付款时，请先从「我的学习」重新查单。WAIT_BUYER_PAY 表示支付宝已记录交易但尚未付款，TRADE_CLOSED 表示交易已关闭。不要重复付款。
 
@@ -178,6 +178,6 @@ WHERE p.next_at IS NULL AND p.attempts>=12 AND o.state IN ('pending','failed')
 - 使用独立非 root 系统用户、Node.js 24.12+、MySQL 和 HTTPS，在新发布目录执行 `npm ci` 和 `npm run build`。保留项目入口、运行依赖和 .output 目录，构建成功后再切换版本。使用独立的生产库，先执行上文所述数据库迁移，定期备份并演练恢复。环境文件仅允许应用账户读取。生产环境需填写 .env.example 中的站点、邮件和数据库参数。管理员邮箱必须能接收验证码。SMTP_URL 形如 smtps://用户名:经过URL编码的密码@邮件主机:465。
 - `npm start` 启动正式应用，反向代理转发到 127.0.0.1:3000。保留 Host，设置 X-Forwarded-Proto，覆盖 X-Forwarded-For 为真实客户端 IP。PROXY=1 对应单层受信代理。ORIGIN 填完整 HTTPS 源，末尾不带斜杠。禁止公开项目根目录、.env、private、data 和课程文件。用进程管理器保持服务运行。
 - 正式课程用 `npm run import -- ./private/课程目录` 提交，勿带 --demo。定价和审核均需人工确认。上线前完善运营主体、备案信息、隐私政策、售后与退款规则和客服联系方式，并核实所需许可。
-- 支付默认关闭。按 [支付宝官方 SDK](https://github.com/alipay/alipay-sdk-nodejs-all) 的普通公钥模式设置当面付应用、卖家 ID、应用 PKCS8 私钥和支付宝公钥文件。文件置于站点外。PAYMENT=alipay 后重启。服务端调用 alipay.trade.precreate，异步地址为 ORIGIN 加 /alipay/notify，需要公网 HTTPS 接收表单 POST。使用支付宝扫码，订单在验签、应用与卖家 ID、金额及状态校验成功后开通。每次续费手动付款，无自动扣款协议。
+- 支付默认关闭。按 [支付宝官方 SDK](https://github.com/alipay/alipay-sdk-nodejs-all) 的普通公钥模式设置当面付应用。正式站使用环境变量 ALIPAY_PRIVATE_KEY（生成应用公钥时配套的 PKCS8 应用私钥）和 ALIPAY_PUBLIC_KEY（支付宝开放平台提供的支付宝公钥）。两项均粘贴单行 Base64 正文，去除 PEM 首尾标记和换行。不要将应用公钥填入支付宝公钥一栏。限制 .env 为应用账号可读，不要随源码发布。PAYMENT=alipay 后重启。服务端调用 alipay.trade.precreate，异步地址为 ORIGIN 加 /alipay/notify，需要公网 HTTPS 接收表单 POST。使用支付宝扫码，订单在验签、应用 ID、交易归属、金额及状态校验成功后开通。每次续费手动付款，无自动扣款协议。
 - 正式结算页优先等异步通知，每 3 秒查询本地订单。15 秒后仍未确认时，服务端调用支付宝查单，后续间隔至少 30 秒。页面轮询约 15 分钟后停止。关闭页面后，登录「我的学习」可对本人未确认的订单点击「重新查单」。若仍未确认，请凭订单号联系售后，避免重复付款。
 - 正式站补查已用本机模拟网关验证，正式商户尚未实测。上线前验证真实邮箱、支付宝小额付款、重复通知、退款和对账。退款需管理员逐笔核准，对账需手动导入账单。

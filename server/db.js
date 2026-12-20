@@ -1,5 +1,4 @@
 import mysql from 'mysql2/promise'
-import {readFileSync} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {schema} from './migrations.js'
 
@@ -21,8 +20,10 @@ function connection(mode,e){
   const config={host:e.MYSQL_HOST||'127.0.0.1',port:Number(e.MYSQL_PORT||3306),
     user:e.MYSQL_USER,password:e.MYSQL_PASSWORD||'',charset:'utf8mb4'}
   if(mode!=='production'&&config.host!=='127.0.0.1')throw Error('演示和测试仅连接本机')
-  if(e.MYSQL_SSL_CA)config.ssl={ca:readFileSync(e.MYSQL_SSL_CA),rejectUnauthorized:true,verifyIdentity:true}
-  else if(e.MYSQL_SERVER_PUBLIC_KEY)config.serverPublicKey=readFileSync(e.MYSQL_SERVER_PUBLIC_KEY)
+  // Only the local loopback listener may supply its MySQL 8 authentication key.
+  if(config.host==='127.0.0.1')config.allowPublicKeyRetrieval=true
+  else if(config.host.startsWith('/'))config.socketPath=config.host
+  else config.ssl={rejectUnauthorized:true,verifyIdentity:true}
   return {...config,database}
 }
 
